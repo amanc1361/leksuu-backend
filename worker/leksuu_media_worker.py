@@ -24,7 +24,7 @@ from pathlib import Path
 from hls_pipeline import run_ffmpeg, upload_hls
 from media_automation import (next_stage, source_assessment, translation_assessment,
                               accept_source, apply_translations, translation_hash, media_source,
-                              source_input, automatic_publication_check)
+                              source_input, automatic_publication_check, publication_languages)
 from translation_quality import evaluate_reference_file
 
 sys.path.insert(0, str(Path(tempfile.gettempdir()) / "leksuu-align-pydeps"))
@@ -163,7 +163,7 @@ def reconcile_automatic_publication():
                 "decision": "approved_automatically", "policy": "verified_media_v1",
                 "source_job_id": payload["automation"].get("source_job_id"),
                 "translation_job_ids": {language: payload["automation"]["translations"][language]["job_id"]
-                                        for language in ("fa", "ckb")}}
+                                        for language in publication_languages(row["kind"], payload)}}
             payload["published"] = True
             connection.execute("UPDATE lesson_items SET payload=%s WHERE id=%s AND payload->>'published'='false'",
                                (Jsonb(payload), row["id"]))

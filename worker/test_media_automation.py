@@ -145,6 +145,13 @@ class AutomaticPreparationTest(unittest.TestCase):
                 "translation": {"fa": "سلام دوست", "ckb": "سڵاو هاوڕێ"}[language], "automatic_check": {"passed": True,
                 "independent_model": True, "calibration": {"passed": True}}}]}, language, language + "-job")
         self.assertEqual(automatic_publication_check("podcast", payload), [])
+        video = copy.deepcopy(payload)
+        video["hls_manifest_key"] = "hls/item/master.m3u8"
+        video["hls_source"] = media_source(video)
+        del video["transcript"][0]["translation"]["ckb"]
+        del video["automation"]["translations"]["ckb"]
+        self.assertEqual(automatic_publication_check("video", video), [])
+        self.assertIsNone(next_stage("video", video))
         for key, value in (("auto_publish", False), ("rights_approved", False), ("rights_reference", "")):
             changed = copy.deepcopy(payload)
             changed[key] = value

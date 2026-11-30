@@ -17,7 +17,7 @@ var ErrMediaPublicationReview = apperr.New("admin.media_publication_review_requi
 
 // publicationAllowed is deliberately conservative for imported stories with
 // review metadata. A generated draft or incomplete timing never satisfies it.
-func publicationAllowed(payload json.RawMessage) bool {
+func publicationAllowed(payload json.RawMessage, requireSorani bool) bool {
 	var item struct {
 		Review struct {
 			RightsApproved               bool   `json:"rights_approved"`
@@ -36,7 +36,7 @@ func publicationAllowed(payload json.RawMessage) bool {
 	}
 	if json.Unmarshal(payload, &item) != nil || !item.Review.RightsApproved ||
 		!acceptedMediaReview(item.Review.QualityReview) || !item.Review.AudioTranscriptMatchVerified ||
-		!acceptedMediaReview(item.TranslationStatus["fa"]) || !acceptedMediaReview(item.TranslationStatus["ckb"]) ||
+		!acceptedMediaReview(item.TranslationStatus["fa"]) || (requireSorani && !acceptedMediaReview(item.TranslationStatus["ckb"])) ||
 		len(item.Transcript) == 0 {
 		return false
 	}
@@ -102,6 +102,16 @@ func guardPublication(existing, replacement json.RawMessage) error {
 			}
 		}
 	}
+	requireSorani := true
+	if before.MediaKind == "video" || before.MediaKind == "music" {
+		requireSorani = false
+		for _, cue := range before.Transcript {
+			if strings.TrimSpace(cue.Translation["ckb"]) != "" {
+				requireSorani = true
+				break
+			}
+		}
+	}
 	if !before.Published && after.Published && (before.MediaKind == "music" || before.MediaKind == "video" || before.MediaKind == "podcast") {
 		if !before.RightsApproved || strings.TrimSpace(before.RightsReference) == "" || len(before.Transcript) == 0 {
 			return ErrMediaPublicationReview
@@ -114,7 +124,8 @@ func guardPublication(existing, replacement json.RawMessage) error {
 			if cue.CueID == "" || cue.Start == nil || cue.End == nil || *cue.Start < 0 || *cue.End <= *cue.Start ||
 				!acceptedMediaReview(cue.TimingStatus) || !acceptedMediaReview(cue.EditorialReview.Decision) ||
 				!acceptedMediaReview(cue.TranslationReview["fa"]) ||
-				!acceptedMediaReview(cue.TranslationReview["ckb"]) || cue.Translation["fa"] == "" || cue.Translation["ckb"] == "" {
+				strings.TrimSpace(cue.Translation["fa"]) == "" ||
+				(requireSorani && (!acceptedMediaReview(cue.TranslationReview["ckb"]) || strings.TrimSpace(cue.Translation["ckb"]) == "")) {
 				return ErrMediaPublicationReview
 			}
 			if before.MediaKind != "podcast" && !acceptedMediaReview(cue.ExerciseReview) {
@@ -122,7 +133,7 @@ func guardPublication(existing, replacement json.RawMessage) error {
 			}
 		}
 	}
-	if !before.Published && after.Published && len(before.Review) > 0 && string(before.Review) != "null" && !publicationAllowed(existing) {
+	if !before.Published && after.Published && len(before.Review) > 0 && string(before.Review) != "null" && !publicationAllowed(existing, requireSorani) {
 		return ErrMediaPublicationReview
 	}
 	return nil

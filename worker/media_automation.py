@@ -49,6 +49,13 @@ def source_input(payload):
             for cue in (payload.get("transcript") or [])]
 
 
+def publication_languages(kind, payload):
+    if kind in ("video", "music") and not any(
+            (cue.get("translation", {}).get("ckb") or "").strip() for cue in payload.get("transcript") or []):
+        return ("fa",)
+    return ("fa", "ckb")
+
+
 def next_stage(kind, payload):
     """Serial stages avoid invalidating another job's payload snapshot."""
     if kind not in ("video", "music", "podcast", "story") or payload.get("published") is not False or not payload.get("url"):
@@ -62,7 +69,7 @@ def next_stage(kind, payload):
     cues = payload.get("transcript") or []
     if not cues:
         return None
-    for language in ("fa", "ckb"):
+    for language in publication_languages(kind, payload) if payload.get("auto_publish") else ("fa", "ckb"):
         if all(cue.get("translation", {}).get(language) and cue.get("translation_review", {}).get(language) in ACCEPTED for cue in cues):
             continue
         report = payload.get("automation", {}).get("translations", {}).get(language)
@@ -175,7 +182,7 @@ def automatic_publication_check(kind, payload):
         if translations.get("fa") and translations.get("ckb") and \
                 translations["fa"].strip() == translations["ckb"].strip():
             issues.append("language_substitution_suspected")
-    for language in ("fa", "ckb"):
+    for language in publication_languages(kind, payload):
         check = (report.get("translations") or {}).get(language) or {}
         if (not check.get("passed") or check.get("issues") or
                 not (check.get("calibration") or {}).get("passed") or
@@ -294,7 +301,7 @@ def apply_translations(payload, result, language, job_id):
         "input": translation_input(updated, language)}
     review = updated.get("review")
     if isinstance(review, dict) and updated.get("automation", {}).get("source", {}).get("passed") and all(
-            updated.get("translation_status", {}).get(target) in ACCEPTED for target in ("fa", "ckb")):
+            updated.get("translation_status", {}).get(target) in ACCEPTED for target in publication_languages(updated.get("media_kind"), updated)):
         review["quality_review"] = "auto_approved"
         review["audio_transcript_match_verified"] = True
     return updated

@@ -63,7 +63,7 @@ func TestImportedStoryPublicationRequiresActualReview(t *testing.T) {
 		t.Fatalf("draft translations bypassed gate: %v", err)
 	}
 	ready := json.RawMessage(`{"review":{"rights_approved":true,"quality_review":"approved","audio_transcript_match_verified":true},"translation_status":{"fa":"approved","ckb":"approved"},"transcript":[{"text":"One","start":1,"end":2}]}`)
-	if !publicationAllowed(ready) {
+	if !publicationAllowed(ready, true) {
 		t.Fatal("completed review could never pass publication gate")
 	}
 }
