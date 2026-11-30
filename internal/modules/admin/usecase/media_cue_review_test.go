@@ -95,3 +95,47 @@ func TestPodcastDraftGetsStableCueIDAndRequiresHumanReview(t *testing.T) {
 		t.Fatalf("reviewed podcast could not publish: %v", err)
 	}
 }
+
+func TestReviewedSingleWordSurvivesMetadataEdit(t *testing.T) {
+	ctx := authn.NewContext(context.Background(), authn.Principal{Subject: "reviewer", Roles: []string{"admin"}})
+	svc := NewService(courserepo.NewMemoryCourseRepo(), nil)
+	start, end := 1.0, 2.0
+	input := ImportMediaInput{Kind: "video", Title: "Test", URL: "recording", Language: "en", Transcript: []MediaCue{{CueID: "hi", Text: "Hi.", Start: &start, End: &end, Translation: map[string]string{"fa": "سلام"}}}}
+	item, err := svc.ImportMedia(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rev, action := range []string{"source_approve", "fa_approve", "exercise_approve"} {
+		if err := svc.ReviewMediaCue(ctx, item.ID, MediaCueReviewInput{CueID: "hi", ExpectedRevision: rev, Action: action}); err != nil {
+			t.Fatal(action, err)
+		}
+	}
+	input.Title = "New title"
+	input.Transcript[0].TimingStatus = "verified"
+	if _, err = svc.UpdateMedia(ctx, item.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.SetMediaPublished(ctx, item.ID, true)
+	var blocked PublicationBlockers
+	if !errors.As(err, &blocked) || len(blocked) != 3 {
+		t.Fatalf("expected only rights, reference and HLS blockers, got %#v", blocked)
+	}
+	for _, key := range []string{"rights", "reference", "hls"} {
+		if _, ok := blocked[key]; !ok {
+			t.Fatal(key, blocked)
+		}
+	}
+	input.Transcript[0].Text = "Goodbye."
+	if _, err = svc.UpdateMedia(ctx, item.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.SetMediaPublished(ctx, item.ID, true)
+	if !errors.As(err, &blocked) {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"sourceReview", "faReview", "exercise"} {
+		if len(blocked[key]) != 1 || blocked[key][0] != 1 {
+			t.Fatal(key, blocked)
+		}
+	}
+}

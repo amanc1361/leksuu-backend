@@ -150,7 +150,7 @@ func (s *Service) ReviewMediaCue(ctx context.Context, itemID string, in MediaCue
 		translationReview[lang] = "approved"
 		write("translation_review", translationReview)
 	case "exercise_approve":
-		if !acceptedMediaReview(sourceReview.Decision) || len(strings.Fields(beforeText)) < 2 {
+		if !acceptedMediaReview(sourceReview.Decision) || strings.TrimSpace(beforeText) == "" {
 			return apperr.ErrBadRequest
 		}
 		write("exercise_review", "approved")

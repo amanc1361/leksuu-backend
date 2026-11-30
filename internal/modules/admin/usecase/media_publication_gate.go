@@ -15,6 +15,13 @@ func acceptedMediaReview(value string) bool {
 
 var ErrMediaPublicationReview = apperr.New("admin.media_publication_review_required", apperr.KindConflict)
 
+// PublicationBlockers describes the saved draft at the moment the server refuses publication.
+type PublicationBlockers map[string][]int
+
+func (b PublicationBlockers) Error() string     { return ErrMediaPublicationReview.Error() }
+func (b PublicationBlockers) Unwrap() error     { return ErrMediaPublicationReview }
+func (b PublicationBlockers) ErrorDetails() any { return b }
+
 // publicationAllowed is deliberately conservative for imported stories with
 // review metadata. A generated draft or incomplete timing never satisfies it.
 func publicationAllowed(payload json.RawMessage, requireSorani bool) bool {
@@ -112,29 +119,53 @@ func guardPublication(existing, replacement json.RawMessage) error {
 			}
 		}
 	}
-	if !before.Published && after.Published && (before.MediaKind == "music" || before.MediaKind == "video" || before.MediaKind == "podcast") {
-		if !before.RightsApproved || strings.TrimSpace(before.RightsReference) == "" || len(before.Transcript) == 0 {
-			return ErrMediaPublicationReview
+	if before.Published || !after.Published {
+		return nil
+	}
+	blockers := PublicationBlockers{}
+	if before.MediaKind == "music" || before.MediaKind == "video" || before.MediaKind == "podcast" {
+		if !before.RightsApproved {
+			blockers["rights"] = []int{}
 		}
-		if (before.MediaKind == "music" || before.MediaKind == "video") &&
-			(!strings.HasPrefix(before.HLSManifestKey, "hls/") || path.Base(before.HLSManifestKey) != "master.m3u8") {
-			return ErrMediaPublicationReview
+		if strings.TrimSpace(before.RightsReference) == "" {
+			blockers["reference"] = []int{}
 		}
-		for _, cue := range before.Transcript {
-			if cue.CueID == "" || cue.Start == nil || cue.End == nil || *cue.Start < 0 || *cue.End <= *cue.Start ||
-				!acceptedMediaReview(cue.TimingStatus) || !acceptedMediaReview(cue.EditorialReview.Decision) ||
-				!acceptedMediaReview(cue.TranslationReview["fa"]) ||
-				strings.TrimSpace(cue.Translation["fa"]) == "" ||
-				(requireSorani && (!acceptedMediaReview(cue.TranslationReview["ckb"]) || strings.TrimSpace(cue.Translation["ckb"]) == "")) {
-				return ErrMediaPublicationReview
+		if len(before.Transcript) == 0 {
+			blockers["transcript"] = []int{}
+		}
+		if before.MediaKind != "podcast" && (!strings.HasPrefix(before.HLSManifestKey, "hls/") || path.Base(before.HLSManifestKey) != "master.m3u8") {
+			blockers["hls"] = []int{}
+		}
+		for index, cue := range before.Transcript {
+			add := func(reason string) { blockers[reason] = append(blockers[reason], index+1) }
+			if cue.CueID == "" {
+				add("cueId")
+			}
+			if cue.Start == nil || cue.End == nil || *cue.Start < 0 || *cue.End <= *cue.Start {
+				add("timing")
+			} else if !acceptedMediaReview(cue.TimingStatus) || !acceptedMediaReview(cue.EditorialReview.Decision) {
+				add("sourceReview")
+			}
+			for _, lang := range []string{"fa", "ckb"} {
+				if lang == "ckb" && !requireSorani {
+					continue
+				}
+				if strings.TrimSpace(cue.Translation[lang]) == "" {
+					add(lang + "Missing")
+				} else if !acceptedMediaReview(cue.TranslationReview[lang]) {
+					add(lang + "Review")
+				}
 			}
 			if before.MediaKind != "podcast" && !acceptedMediaReview(cue.ExerciseReview) {
-				return ErrMediaPublicationReview
+				add("exercise")
 			}
 		}
 	}
-	if !before.Published && after.Published && len(before.Review) > 0 && string(before.Review) != "null" && !publicationAllowed(existing, requireSorani) {
-		return ErrMediaPublicationReview
+	if len(before.Review) > 0 && string(before.Review) != "null" && !publicationAllowed(existing, requireSorani) {
+		blockers["publicationReview"] = []int{}
+	}
+	if len(blockers) > 0 {
+		return blockers
 	}
 	return nil
 }

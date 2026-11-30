@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -632,6 +633,48 @@ func (s *Service) ImportMedia(ctx context.Context, in ImportMediaInput) (*course
 	return s.AddItem(ctx, lessonID, kind, payload, 0, "")
 }
 
+// Preserve server-owned approvals for identical cues when the general editor
+// saves metadata. Client review flags do not establish editorial approval.
+func editedMediaTranscript(existing any, incoming []MediaCue, sameRecording bool) []any {
+	oldRows, _ := existing.([]any)
+	byID := make(map[string]map[string]any, len(oldRows))
+	for _, row := range oldRows {
+		fields, _ := row.(map[string]any)
+		if id, _ := fields["cue_id"].(string); id != "" {
+			byID[id] = fields
+		}
+	}
+	ensureMediaCueIDs(incoming)
+	rows := make([]any, len(incoming))
+	for i, cue := range incoming {
+		rows[i] = cue
+		old := byID[cue.CueID]
+		if !sameRecording || old == nil {
+			continue
+		}
+		raw, _ := json.Marshal(old)
+		var saved MediaCue
+		if json.Unmarshal(raw, &saved) != nil {
+			continue
+		}
+		// The editor defaults empty timing status to draft and may mark a
+		// previously reviewed interval verified when saving the form.
+		if acceptedMediaReview(saved.TimingStatus) && (cue.TimingStatus == "verified" || cue.TimingStatus == "draft") {
+			cue.TimingStatus = saved.TimingStatus
+		}
+		if len(cue.Translation) == 0 {
+			cue.Translation = nil
+		}
+		if len(saved.Translation) == 0 {
+			saved.Translation = nil
+		}
+		if reflect.DeepEqual(saved, cue) {
+			rows[i] = old
+		}
+	}
+	return rows
+}
+
 // UpdateMedia rewrites an existing media item's payload (title, language, level,
 // url, transcript) in place — used by the standalone media editor. Kind is not
 // changed here (UpdateItem persists payload only).
@@ -705,9 +748,11 @@ func (s *Service) UpdateMedia(ctx context.Context, itemID string, in ImportMedia
 		payloadMap["rights_approved"] = in.RightsApproved
 		payloadMap["auto_publish"] = in.AutoPublish
 	}
+	oldLanguage := payloadMap["language"]
 	payloadMap["language"] = lang
 	payloadMap["level"] = strings.TrimSpace(in.CEFR)
 	payloadMap["level_verified"] = in.LevelVerified
+	sameRecording := payloadMap["url"] == strings.TrimSpace(in.URL) && oldLanguage == lang
 	payloadMap["url"] = strings.TrimSpace(in.URL)
 	newCover := strings.TrimSpace(in.Cover)
 	oldCover, _ := payloadMap["cover"].(string)
@@ -725,7 +770,7 @@ func (s *Service) UpdateMedia(ctx context.Context, itemID string, in ImportMedia
 	// history beyond the general editor's fields. Keep it intact here; targeted
 	// compare-and-swap endpoints own changes to those cues.
 	if sourceID, _ := payloadMap["source_id"].(string); sourceID == "" {
-		payloadMap["transcript"] = in.Transcript
+		payloadMap["transcript"] = editedMediaTranscript(payloadMap["transcript"], in.Transcript, sameRecording)
 	}
 	if strings.TrimSpace(in.SourceID) != "" {
 		payloadMap["source_id"] = strings.TrimSpace(in.SourceID)

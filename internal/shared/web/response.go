@@ -22,6 +22,7 @@ type errorBody struct {
 	Error errorDetail `json:"error"`
 }
 type errorDetail struct {
+	Details any    `json:"details,omitempty"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -33,9 +34,14 @@ func Error(w http.ResponseWriter, r *http.Request, err error) {
 	if !errors.As(err, &ae) {
 		ae = apperr.ErrInternal
 	}
+	var details any
+	var detailed interface{ ErrorDetails() any }
+	if errors.As(err, &detailed) {
+		details = detailed.ErrorDetails()
+	}
 	locale := message.Negotiate(r.Header.Get("Accept-Language"))
 	JSON(w, statusFor(ae.Kind), errorBody{Error: errorDetail{
-		Code:    ae.Code,
+		Code: ae.Code, Details: details,
 		Message: message.Localize(locale, ae.Code),
 	}})
 }
