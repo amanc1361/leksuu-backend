@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/leksuu/platform/internal/modules/admin/rest"
@@ -23,6 +24,7 @@ type Deps struct {
 }
 
 type Module struct {
+	service           *usecase.Service
 	handler           *rest.Handler
 	guard             rest.Guard
 	localizationURL   string
@@ -38,11 +40,15 @@ func New(d Deps) *Module {
 	} else {
 		svc.SetTimingExceptionStore(usecase.NewMemoryTimingExceptionStore())
 	}
-	return &Module{handler: rest.NewHandler(svc, d.CoverGenerator), guard: d.Guard, localizationURL: d.LocalizationURL, localizationToken: d.LocalizationToken}
+	return &Module{service: svc, handler: rest.NewHandler(svc, d.CoverGenerator), guard: d.Guard, localizationURL: d.LocalizationURL, localizationToken: d.LocalizationToken}
 }
 
 func (m *Module) Mount(mux *http.ServeMux, prefix string) {
 	m.handler.Mount(mux, prefix, m.guard)
 	path := prefix + "/admin/localization/"
 	mux.Handle(path, m.guard.RequireRole("admin", rest.LocalizationProxy(m.localizationURL, m.localizationToken, path)))
+}
+
+func (m *Module) StartCourseDeletionCleanup(ctx context.Context) {
+	m.service.StartCourseDeletionCleanup(ctx)
 }

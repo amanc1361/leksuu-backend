@@ -62,3 +62,12 @@ type MultipartStore interface {
 	CompleteMultipart(ctx context.Context, ticket, subject string, partSHA256 []string) (key, url, sha256 string, err error)
 	AbortMultipart(ctx context.Context, ticket, subject string) error
 }
+
+// DeletionStore resolves owned references and removes exact objects. List is
+// used only for the version directory of a referenced HLS manifest.
+type DeletionStore interface {
+	Store
+	KeyFromReference(value string, explicitKey bool) string
+	Remove(ctx context.Context, key string) error
+	List(ctx context.Context, prefix string) ([]string, error)
+}

@@ -29,6 +29,7 @@ type MemoryCourseRepo struct {
 	lessonCourse map[string]string                    // lessonID -> courseID
 	accessRules  map[string]domain.AccessRule         // "type|id" -> rule
 	translations map[string]domain.ContentTranslation // "hash|locale" -> translation
+	deletions    map[string]domain.CourseDeletion
 	imports      []domain.ImportSource
 }
 

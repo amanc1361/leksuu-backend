@@ -65,13 +65,14 @@ import (
 const apiPrefix = "/api/v1"
 
 type App struct {
-	cfg          config.Config
-	server       *httpserver.Server
-	cleanup      func()
-	log          *slog.Logger
-	scheduler    *reminder.Scheduler
-	recordings   *recordingusecase.Service
-	gamification *gamificationusecase.Service
+	courseDeletionCleanup func(context.Context)
+	cfg                   config.Config
+	server                *httpserver.Server
+	cleanup               func()
+	log                   *slog.Logger
+	scheduler             *reminder.Scheduler
+	recordings            *recordingusecase.Service
+	gamification          *gamificationusecase.Service
 }
 
 func New(cfg config.Config) (*App, error) {
@@ -467,13 +468,14 @@ func New(cfg config.Config) (*App, error) {
 	)
 
 	return &App{
-		cfg:          cfg,
-		server:       httpserver.New(":"+cfg.HTTPPort, web.CORS(cfg.CORSOrigins, mux)),
-		cleanup:      cleanup,
-		log:          log,
-		scheduler:    remindScheduler,
-		recordings:   recordingModule.Service(),
-		gamification: gamificationModule.Service(),
+		courseDeletionCleanup: adminModule.StartCourseDeletionCleanup,
+		cfg:                   cfg,
+		server:                httpserver.New(":"+cfg.HTTPPort, web.CORS(cfg.CORSOrigins, mux)),
+		cleanup:               cleanup,
+		log:                   log,
+		scheduler:             remindScheduler,
+		recordings:            recordingModule.Service(),
+		gamification:          gamificationModule.Service(),
 	}, nil
 }
 
@@ -483,6 +485,9 @@ func (a *App) Run() error {
 	schedCtx, schedCancel := context.WithCancel(context.Background())
 	defer schedCancel()
 	a.scheduler.Start(schedCtx)
+	if a.courseDeletionCleanup != nil {
+		a.courseDeletionCleanup(schedCtx)
+	}
 	a.recordings.StartCleanup(schedCtx, 12*time.Hour)     // auto-purge expired recordings
 	a.gamification.StartWeeklyRecaps(schedCtx, time.Hour) // once-per-week recap, hourly check
 
