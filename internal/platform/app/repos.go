@@ -4,6 +4,7 @@ import (
 	adminusecase "github.com/leksuu/platform/internal/modules/admin/usecase"
 	assignmentdomain "github.com/leksuu/platform/internal/modules/assignment/domain"
 	authdomain "github.com/leksuu/platform/internal/modules/auth/domain"
+	backupusecase "github.com/leksuu/platform/internal/modules/backup/usecase"
 	billingdomain "github.com/leksuu/platform/internal/modules/billing/domain"
 	classroomdomain "github.com/leksuu/platform/internal/modules/classroom/domain"
 	coursedomain "github.com/leksuu/platform/internal/modules/course/domain"
@@ -23,6 +24,7 @@ import (
 // both the default and pgx builds share the type; the constructor that fills it
 // is selected by build tag (repos_default.go vs repos_pgx.go).
 type repositories struct {
+	backups       backupusecase.Repository
 	authUsers     authdomain.UserRepository
 	authTokens    authdomain.TokenRepository
 	courses       coursedomain.CourseRepository

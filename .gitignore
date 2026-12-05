@@ -4,3 +4,9 @@
 !.env.*.example
 __pycache__/
 *.pyc
+
+# Private administrator database archives and incomplete exports.
+/backups/
+/database-backups/
+*.dump
+*.part

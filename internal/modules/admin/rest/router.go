@@ -14,6 +14,9 @@ func (h *Handler) Mount(mux *http.ServeMux, prefix string, guard Guard) {
 	admin := func(fn http.HandlerFunc) http.Handler { return guard.RequireRole(roleAdmin, fn) }
 
 	mux.Handle("GET "+prefix+"/admin/courses", admin(h.ListCourses))
+	mux.Handle("GET "+prefix+"/admin/database-backups", admin(h.ListDatabaseBackups))
+	mux.Handle("POST "+prefix+"/admin/database-backups", admin(h.CreateDatabaseBackup))
+	mux.Handle("GET "+prefix+"/admin/database-backups/{id}/download", admin(h.DownloadDatabaseBackup))
 	mux.Handle("PUT "+prefix+"/admin/access", admin(h.SetAccess))
 	mux.Handle("GET "+prefix+"/admin/access", admin(h.AccessRules))
 	mux.Handle("POST "+prefix+"/admin/courses", admin(h.CreateCourse))

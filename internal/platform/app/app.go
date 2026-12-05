@@ -26,6 +26,8 @@ import (
 	assignment "github.com/leksuu/platform/internal/modules/assignment"
 	auth "github.com/leksuu/platform/internal/modules/auth"
 	authusecase "github.com/leksuu/platform/internal/modules/auth/usecase"
+	backupstore "github.com/leksuu/platform/internal/modules/backup/store"
+	backupusecase "github.com/leksuu/platform/internal/modules/backup/usecase"
 	billing "github.com/leksuu/platform/internal/modules/billing"
 	billingdomain "github.com/leksuu/platform/internal/modules/billing/domain"
 	billingusecase "github.com/leksuu/platform/internal/modules/billing/usecase"
@@ -202,7 +204,18 @@ func New(cfg config.Config) (*App, error) {
 		Guard:        authModule.LearnerGuard(),
 	})
 
+	var databaseBackups *backupusecase.Service
+	if repos.backups != nil {
+		backupURL := cfg.DatabaseBackupURL
+		if backupURL == "" {
+			backupURL = cfg.DatabaseURL
+		}
+		databaseBackups = backupusecase.NewService(repos.backups, backupstore.PGDump{Binary: cfg.DatabaseBackupPGDump, DatabaseURL: backupURL}, cfg.DatabaseBackupDir, cfg.DatabaseBackupTimeout)
+		closeRepos := cleanup
+		cleanup = func() { databaseBackups.Close(); closeRepos() }
+	}
 	adminModule := admin.New(admin.Deps{
+		DatabaseBackups:   databaseBackups,
 		Repo:              repos.authoring,
 		Vocab:             repos.srs,
 		Guard:             authModule.Authenticator(),

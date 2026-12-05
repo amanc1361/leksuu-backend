@@ -8,10 +8,12 @@ import (
 
 	"github.com/leksuu/platform/internal/modules/admin/rest"
 	"github.com/leksuu/platform/internal/modules/admin/usecase"
+	backupusecase "github.com/leksuu/platform/internal/modules/backup/usecase"
 	mediadomain "github.com/leksuu/platform/internal/modules/media/domain"
 )
 
 type Deps struct {
+	DatabaseBackups   *backupusecase.Service
 	Repo              usecase.Repository
 	Vocab             usecase.VocabStore
 	Guard             rest.Guard
@@ -40,7 +42,9 @@ func New(d Deps) *Module {
 	} else {
 		svc.SetTimingExceptionStore(usecase.NewMemoryTimingExceptionStore())
 	}
-	return &Module{service: svc, handler: rest.NewHandler(svc, d.CoverGenerator), guard: d.Guard, localizationURL: d.LocalizationURL, localizationToken: d.LocalizationToken}
+	handler := rest.NewHandler(svc, d.CoverGenerator)
+	handler.SetDatabaseBackups(d.DatabaseBackups)
+	return &Module{service: svc, handler: handler, guard: d.Guard, localizationURL: d.LocalizationURL, localizationToken: d.LocalizationToken}
 }
 
 func (m *Module) Mount(mux *http.ServeMux, prefix string) {

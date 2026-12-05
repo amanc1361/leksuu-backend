@@ -58,6 +58,9 @@ services:
       HTTP_PORT: "8080"
       DATABASE_URL: postgres://postgres:postgres@db:5432/leksuu?sslmode=disable
       REDIS_URL: redis://redis:6379/0
+      DATABASE_BACKUP_URL: "${DATABASE_BACKUP_URL:-}"
+      DATABASE_BACKUP_DIR: /data/backups
+      DATABASE_BACKUP_TIMEOUT_MINUTES: "${DATABASE_BACKUP_TIMEOUT_MINUTES:-30}"
       JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET to a long random secret}"
       CORS_ORIGIN: "${CORS_ORIGIN:-http://localhost:3000,https://leksuu.ir,https://www.leksuu.ir}"
       ADMIN_EMAILS: "${ADMIN_EMAILS:-admin@leksuu.app}"
@@ -96,7 +99,7 @@ services:
       COVER_IMAGE_MODEL: "${COVER_IMAGE_MODEL:-gpt-image-2.5-flare}"
       MEDIA_TRANSLATION_TARGETS: "${MEDIA_TRANSLATION_TARGETS:-fa,ckb}"
     ports: ["${API_PORT:-8080}:8080"]
-    volumes: ["mediadata:/data/media"]
+    volumes: ["mediadata:/data/media", "database-backups:/data/backups"]
     depends_on:
       db:
         condition: service_healthy
@@ -164,4 +167,5 @@ services:
 volumes:
   pgdata:
   mediadata:
+  database-backups:
   media-models:

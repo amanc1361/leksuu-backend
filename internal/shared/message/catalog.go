@@ -17,6 +17,11 @@ var supported = map[string]struct{}{LocaleFa: {}, LocaleCkb: {}, LocaleEn: {}}
 
 // catalog maps message code -> locale -> text.
 var catalog = map[string]map[string]string{
+	"backup.busy":        {LocaleEn: "A database backup is already being prepared.", LocaleFa: "یک بکاپ دیتابیس در حال آماده‌سازی است.", LocaleCkb: "باکئەپێکی بنکەدراوە لە ئامادەکردندایە."},
+	"backup.not_found":   {LocaleEn: "This backup file is unavailable.", LocaleFa: "فایل این بکاپ در دسترس نیست.", LocaleCkb: "فایلی ئەم باکئەپە بەردەست نییە."},
+	"backup.not_ready":   {LocaleEn: "This backup is not ready to download.", LocaleFa: "این بکاپ هنوز آمادهٔ دانلود نیست.", LocaleCkb: "ئەم باکئەپە هێشتا بۆ داگرتن ئامادە نییە."},
+	"backup.unavailable": {LocaleEn: "Database backups are not configured on this server.", LocaleFa: "بکاپ دیتابیس روی این سرور پیکربندی نشده است.", LocaleCkb: "باکئەپی بنکەدراوە لەسەر ئەم ڕاژەکارە ڕێک نەخراوە."},
+
 	"media.progress_conflict": {
 		LocaleEn:  "Learning progress changed on another device. Reload and try again.",
 		LocaleFa:  "پیشرفت یادگیری در دستگاه دیگری تغییر کرده است. صفحه را تازه کنید و دوباره تلاش کنید.",

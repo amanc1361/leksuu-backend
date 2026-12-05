@@ -351,3 +351,35 @@ See the repository's LICENSE file for licensing information.
 ---
 
 **Leksuu — Language learning without linguistic boundaries.** 🌍
+
+## Administrator database backups
+
+Administrators can create and download full PostgreSQL custom archives at
+`/admin/backups`. Creation runs in the background, with a database-wide single
+active backup and a renewable lease. Failed or interrupted archives are not
+downloadable. Downloads require the current admin role and are never public
+media URLs. Archive files are private (0600) inside a private directory (0700).
+
+Apply migration `0069_database_backups` and mount a persistent volume at
+`DATABASE_BACKUP_DIR` (default `/data/backups`). Both the bundled Compose file
+and the workspace deployment script configure this volume. The runtime includes
+PostgreSQL 17 client tools, matching the current production server major version.
+For another server major, install a compatible `pg_dump` and set
+`DATABASE_BACKUP_PG_DUMP` if needed. The default generation timeout is 30 minutes,
+configurable with `DATABASE_BACKUP_TIMEOUT_MINUTES`.
+
+`DATABASE_BACKUP_URL` optionally supplies a dedicated backup connection URI;
+otherwise `DATABASE_URL` is used. This role must read **every** database schema,
+table, sequence, and large object and bypass row security where applicable.
+A restricted application role may lack access to localization schemas. Such a
+dump fails; it is never offered as a complete backup. Passwords are passed to
+`pg_dump` through its environment, not process arguments or download URLs.
+
+The archive covers one complete logical database, including non-public schemas,
+application users/roles, extensions, functions, sequences, and large objects.
+It does not include object-storage media, server files, or PostgreSQL cluster
+roles/tablespaces. To restore into an empty database with different database
+owners, use `pg_restore --no-owner --no-acl --dbname=TARGET backup.dump`.
+All API replicas must share the same private backup volume.
+Existing backups are not automatically deleted. Keep the backup volume when
+recreating containers; restored metadata alone cannot recreate archive files.

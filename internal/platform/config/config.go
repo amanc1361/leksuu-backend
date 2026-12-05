@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +46,12 @@ type Config struct {
 	AdminPassword      string
 	AccessTTL          time.Duration
 	RefreshTTL         time.Duration
+
+	// Private database snapshots for administrator downloads.
+	DatabaseBackupURL     string
+	DatabaseBackupDir     string
+	DatabaseBackupPGDump  string
+	DatabaseBackupTimeout time.Duration
 	// media / object storage
 	MediaDir               string
 	RecordingsDir          string
@@ -112,6 +119,10 @@ func Load() Config {
 		AdminPassword:          env("ADMIN_PASSWORD", DefaultAdminPassword),
 		AccessTTL:              15 * time.Minute,
 		RefreshTTL:             30 * 24 * time.Hour,
+		DatabaseBackupURL:      env("DATABASE_BACKUP_URL", ""),
+		DatabaseBackupDir:      env("DATABASE_BACKUP_DIR", "/data/backups"),
+		DatabaseBackupPGDump:   env("DATABASE_BACKUP_PG_DUMP", "pg_dump"),
+		DatabaseBackupTimeout:  time.Duration(atoiDefault(env("DATABASE_BACKUP_TIMEOUT_MINUTES", "30"))) * time.Minute,
 		MediaDir:               env("MEDIA_DIR", "./media-data"),
 		RecordingsDir:          env("RECORDINGS_DIR", "./recordings-tmp"),
 		RecordingRetentionDays: atoiDefault(env("RECORDING_RETENTION_DAYS", "0")),
@@ -158,6 +169,20 @@ var placeholderSecrets = map[string]bool{
 // development defaults are neutralized at wiring time instead (simulated
 // payments are disabled, the default admin password is never used).
 func (c Config) Validate() error {
+	if c.DatabaseBackupDir != "" && c.MediaDir != "" {
+		backup, err := filepath.Abs(c.DatabaseBackupDir)
+		if err != nil {
+			return errors.New("config: invalid database backup directory")
+		}
+		media, err := filepath.Abs(c.MediaDir)
+		if err != nil {
+			return errors.New("config: invalid media directory")
+		}
+		relative, err := filepath.Rel(media, backup)
+		if err != nil || relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))) {
+			return errors.New("config: database backups must be stored outside the publicly served media directory")
+		}
+	}
 	if !c.IsProduction() {
 		return nil
 	}

@@ -9,6 +9,7 @@ import (
 
 	assignmentrepo "github.com/leksuu/platform/internal/modules/assignment/repo"
 	authrepo "github.com/leksuu/platform/internal/modules/auth/repo"
+	backupstore "github.com/leksuu/platform/internal/modules/backup/store"
 	billingrepo "github.com/leksuu/platform/internal/modules/billing/repo"
 	classroomrepo "github.com/leksuu/platform/internal/modules/classroom/repo"
 	courserepo "github.com/leksuu/platform/internal/modules/course/repo"
@@ -33,6 +34,7 @@ func buildRepos(cfg config.Config) (repositories, func(), error) {
 	}
 	courses := courserepo.NewPostgresCourseRepo(pool)
 	return repositories{
+		backups:       backupstore.NewPostgres(pool),
 		authUsers:     authrepo.NewPostgresUserRepo(pool),
 		authTokens:    authrepo.NewPostgresTokenRepo(pool),
 		courses:       courses,

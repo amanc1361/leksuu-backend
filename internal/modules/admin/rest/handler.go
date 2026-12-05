@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/leksuu/platform/internal/modules/admin/usecase"
+	backupusecase "github.com/leksuu/platform/internal/modules/backup/usecase"
 	coursedomain "github.com/leksuu/platform/internal/modules/course/domain"
 	srsdomain "github.com/leksuu/platform/internal/modules/srs/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
@@ -19,8 +20,9 @@ import (
 )
 
 type Handler struct {
-	svc            *usecase.Service
-	coverGenerator *usecase.CoverGenerator
+	databaseBackups *backupusecase.Service
+	svc             *usecase.Service
+	coverGenerator  *usecase.CoverGenerator
 }
 
 func NewHandler(svc *usecase.Service, generator ...*usecase.CoverGenerator) *Handler {
