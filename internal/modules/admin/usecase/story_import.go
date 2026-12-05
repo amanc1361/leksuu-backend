@@ -32,6 +32,7 @@ type StoryImportIssue struct {
 type StoryImportItem struct {
 	SourceID        string             `json:"source_id"`
 	Title           string             `json:"title"`
+	Language        string             `json:"language"`
 	Position        int                `json:"position"`
 	PartNumber      int                `json:"part_number,omitempty"`
 	Transcript      int                `json:"transcript_lines"`
@@ -416,7 +417,7 @@ func parseStoryArchive(data []byte) ([]StoryImportItem, map[string]*zip.File, er
 		if item.SourceID == "" {
 			item.SourceID = ref.SourceID
 		}
-		preview.SourceID, preview.Title, preview.item = strings.TrimSpace(item.SourceID), strings.TrimSpace(item.Title), item
+		preview.SourceID, preview.Title, preview.Language, preview.item = strings.TrimSpace(item.SourceID), strings.TrimSpace(item.Title), strings.TrimSpace(item.Language), item
 		preview.HasCover = strings.TrimSpace(item.Cover) != ""
 		if item.Position > 0 {
 			preview.Position = item.Position
@@ -445,9 +446,10 @@ func parseStoryArchive(data []byte) ([]StoryImportItem, map[string]*zip.File, er
 		if item.Language == "" {
 			item.Language = "en"
 			preview.item.Language = "en"
+			preview.Language = "en"
 		}
-		if item.Language != "en" {
-			preview.Issues = append(preview.Issues, issue("error", "language_invalid", "The source transcript language must be en."))
+		if item.Language != "en" && item.Language != "de" {
+			preview.Issues = append(preview.Issues, issue("error", "language_invalid", "The source transcript language must be en or de."))
 		}
 		if item.TranscriptFile != "" && len(item.Transcript) == 0 {
 			name, good := zipName(item.TranscriptFile)
@@ -503,7 +505,7 @@ func parseStoryArchive(data []byte) ([]StoryImportItem, map[string]*zip.File, er
 		preview.item.Transcript = item.Transcript
 		preview.Transcript = len(item.Transcript)
 		if len(item.Transcript) == 0 {
-			preview.Issues = append(preview.Issues, issue("error", "transcript_missing", "An English transcript is required."))
+			preview.Issues = append(preview.Issues, issue("error", "transcript_missing", fmt.Sprintf("A %s source transcript is required.", strings.ToUpper(item.Language))))
 		} else if len(item.Transcript) == 1 {
 			preview.Issues = append(preview.Issues, issue("error", "transcript_incomplete", "A one-line transcript is treated as incomplete."))
 		}
@@ -533,7 +535,7 @@ func parseStoryArchive(data []byte) ([]StoryImportItem, map[string]*zip.File, er
 				}
 				preview.Translations[locale] = len(lines)
 				if len(lines) != len(item.Transcript) {
-					preview.Issues = append(preview.Issues, issue("error", "translation_alignment", fmt.Sprintf("%s has %d lines; English has %d.", locale, len(lines), len(item.Transcript))))
+					preview.Issues = append(preview.Issues, issue("error", "translation_alignment", fmt.Sprintf("%s has %d lines; source language %s has %d.", locale, len(lines), strings.ToUpper(item.Language), len(item.Transcript))))
 					continue
 				}
 				for i, line := range lines {
@@ -554,7 +556,7 @@ func parseStoryArchive(data []byte) ([]StoryImportItem, map[string]*zip.File, er
 				}
 				preview.Translations[locale] = count
 				if count != 0 && count != len(item.Transcript) {
-					preview.Issues = append(preview.Issues, issue("error", "translation_alignment", fmt.Sprintf("%s has %d translated lines; English has %d.", locale, count, len(item.Transcript))))
+					preview.Issues = append(preview.Issues, issue("error", "translation_alignment", fmt.Sprintf("%s has %d translated lines; source language %s has %d.", locale, count, strings.ToUpper(item.Language), len(item.Transcript))))
 				}
 			}
 			if preview.Translations[locale] == 0 {

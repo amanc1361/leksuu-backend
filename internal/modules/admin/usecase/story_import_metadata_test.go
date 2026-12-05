@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	courserepo "github.com/leksuu/platform/internal/modules/course/repo"
@@ -36,6 +37,10 @@ func (*recordingJobStore) ReviseResult(context.Context, string, json.RawMessage,
 }
 
 func metadataStoryZIP(t *testing.T, cues []MediaCue) []byte {
+	return metadataStoryZIPWithLanguage(t, "en", cues)
+}
+
+func metadataStoryZIPWithLanguage(t *testing.T, language string, cues []MediaCue) []byte {
 	t.Helper()
 	var data bytes.Buffer
 	writer := zip.NewWriter(&data)
@@ -49,7 +54,7 @@ func metadataStoryZIP(t *testing.T, cues []MediaCue) []byte {
 		}
 	}
 	add("manifest.json", []byte(`{"schema":"leksuu.story-import.v1","items":[{"source_id":"metadata-test","path":"items/metadata-test.json"}]}`))
-	item, err := json.Marshal(map[string]any{"kind": "story", "source_id": "metadata-test", "title": "Metadata test", "language": "en", "audio": "media/metadata-test.mp3", "transcript": cues})
+	item, err := json.Marshal(map[string]any{"kind": "story", "source_id": "metadata-test", "title": "Metadata test", "language": language, "audio": "media/metadata-test.mp3", "transcript": cues})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +64,49 @@ func metadataStoryZIP(t *testing.T, cues []MediaCue) []byte {
 		t.Fatal(err)
 	}
 	return data.Bytes()
+}
+
+func TestStoryImportAcceptsGermanAndRejectsUnsupportedSourceLanguages(t *testing.T) {
+	cues := []MediaCue{
+		{CueID: "p001", Text: "Guten Morgen.", Translation: map[string]string{"fa": "صبح بخیر.", "ckb": "بەیانی باش."}},
+		{CueID: "p002", Text: "Wie geht es dir?", Translation: map[string]string{"fa": "حالت چطور است؟", "ckb": "چۆنیت؟"}},
+	}
+	items, _, err := parseStoryArchive(metadataStoryZIPWithLanguage(t, "de", cues))
+	if err != nil || len(items) != 1 || !items[0].Valid || items[0].Language != "de" || items[0].Translations["fa"] != 2 || items[0].Translations["ckb"] != 2 {
+		t.Fatalf("valid German story rejected: %+v %v", items, err)
+	}
+
+	items, _, err = parseStoryArchive(metadataStoryZIPWithLanguage(t, "fr", cues))
+	if err != nil || len(items) != 1 || items[0].Valid {
+		t.Fatalf("unsupported source language accepted: %+v %v", items, err)
+	}
+	found := false
+	for _, got := range items[0].Issues {
+		found = found || got.Code == "language_invalid"
+	}
+	if !found {
+		t.Fatalf("unsupported language did not report language_invalid: %+v", items[0].Issues)
+	}
+}
+
+func TestGermanStoryTranslationAlignmentUsesSourceLanguage(t *testing.T) {
+	cues := []MediaCue{
+		{Text: "Erste Zeile.", Translation: map[string]string{"fa": "خط اول.", "ckb": "هێڵی یەکەم."}},
+		{Text: "Zweite Zeile.", Translation: map[string]string{"fa": "خط دوم."}},
+	}
+	items, _, err := parseStoryArchive(metadataStoryZIPWithLanguage(t, "de", cues))
+	if err != nil || len(items) != 1 || items[0].Valid {
+		t.Fatalf("misaligned German translations accepted: %+v %v", items, err)
+	}
+	found := false
+	for _, got := range items[0].Issues {
+		if got.Code == "translation_alignment" && strings.Contains(got.Message, "source language DE has 2") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("German alignment issue did not identify DE source: %+v", items[0].Issues)
+	}
 }
 
 func TestStoryImportPreservesMetadataAndPartialTiming(t *testing.T) {
