@@ -37,6 +37,9 @@ func TestCourseDeletionRoutesRequireAdmin(t *testing.T) {
 				want := http.StatusForbidden
 				if role == "admin" {
 					want = http.StatusOK
+					if endpoint.method == http.MethodDelete {
+						want = http.StatusAccepted
+					}
 				}
 				if out.Code != want {
 					t.Fatalf("%s %s: got %d want %d: %s", role, endpoint.path, out.Code, want, out.Body.String())

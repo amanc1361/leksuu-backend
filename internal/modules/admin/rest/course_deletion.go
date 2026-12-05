@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
@@ -18,14 +19,19 @@ func (h *Handler) DeleteCourseFully(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	// Leave time to send a response before the HTTP server's 30-second write
+	// deadline, including when a database lock or storage listing times out.
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	id := r.PathValue("id")
 	if err := h.svc.DeleteCourseFully(ctx, id, in.Title); err != nil {
+		log.Printf("course deletion failed: course_id=%s error=%v", id, err)
 		web.Error(w, r, err)
 		return
 	}
-	h.cleanupResponse(w, r, id)
+	// The committed manifest is durable and the existing cleanup worker resumes
+	// it after restarts. Object-store latency must not hold the HTTP response.
+	web.JSON(w, http.StatusAccepted, map[string]any{"course_id": id, "storage_pending": true})
 }
 
 func (h *Handler) cleanupResponse(w http.ResponseWriter, r *http.Request, id string) {
