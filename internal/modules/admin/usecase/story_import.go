@@ -46,6 +46,7 @@ type StoryImportItem struct {
 	Valid           bool               `json:"valid"`
 	Issues          []StoryImportIssue `json:"issues"`
 	item            storyArchiveItem
+	existing        *coursedomain.LessonItem
 }
 
 type StoryImportReport struct {
@@ -106,6 +107,7 @@ type storyArchiveItem struct {
 	PartNumber     int                        `json:"part_number"`
 	PartTotal      int                        `json:"part_total"`
 	Position       int                        `json:"position"`
+	Publish        bool                       `json:"publish"`
 	Raw            map[string]json.RawMessage `json:"-"`
 }
 
@@ -563,6 +565,23 @@ func parseStoryArchive(data []byte) ([]StoryImportItem, map[string]*zip.File, er
 				preview.Issues = append(preview.Issues, issue("warning", "translation_missing", locale+" translation is not yet supplied."))
 			}
 		}
+		if item.Publish {
+			var review struct {
+				RightsApproved               bool   `json:"rights_approved"`
+				QualityReview                string `json:"quality_review"`
+				AudioTranscriptMatchVerified bool   `json:"audio_transcript_match_verified"`
+			}
+			_ = json.Unmarshal(item.Review, &review)
+			if preview.Translations["fa"] != len(item.Transcript) || preview.Translations["ckb"] != len(item.Transcript) {
+				preview.Issues = append(preview.Issues, issue("error", "publish_translations_incomplete", "Immediate publication requires complete Persian and Sorani translations."))
+			}
+			if timed != len(item.Transcript) {
+				preview.Issues = append(preview.Issues, issue("error", "publish_timing_incomplete", "Immediate publication requires timing for every source cue."))
+			}
+			if !review.RightsApproved || !acceptedMediaReview(review.QualityReview) || !review.AudioTranscriptMatchVerified {
+				preview.Issues = append(preview.Issues, issue("error", "publish_review_incomplete", "Immediate publication requires approved rights, quality, and audio matching."))
+			}
+		}
 		audioPath := item.Audio
 		if audioPath == "" {
 			audioPath = item.Files.Full.Path
@@ -657,9 +676,18 @@ func (s *Service) ImportStoryArchive(ctx context.Context, data []byte, dryRun bo
 	}
 	for i := range report.Items {
 		p := &report.Items[i]
-		if _, found := existing[p.SourceID]; found {
-			p.Action = "duplicate"
-			report.Duplicates++
+		if current, found := existing[p.SourceID]; found {
+			var state struct {
+				Published bool `json:"published"`
+			}
+			_ = json.Unmarshal(current.Payload, &state)
+			if p.item.Publish && !state.Published {
+				p.Action = "update_draft"
+				p.existing = &current
+			} else {
+				p.Action = "duplicate"
+				report.Duplicates++
+			}
 		}
 		if p.Valid {
 			report.Valid++
@@ -728,16 +756,38 @@ func (s *Service) ImportStoryArchive(ctx context.Context, data []byte, dryRun bo
 			"attribution": rawOrNil(p.item.Attribution), "review": rawOrNil(p.item.Review),
 			"series_id": series, "part_number": p.item.PartNumber, "part_total": p.item.PartTotal,
 			"collection_position": p.Position, "audio_sha256": audioSHA, "import_sha256": report.ArchiveSHA256,
-			"published": false,
+			"published": p.item.Publish,
+		}
+		if p.item.Publish {
+			payload["translation_status"] = map[string]string{"fa": "approved", "ckb": "approved"}
+			report.Published = true
 		}
 		body, _ := json.Marshal(payload)
-		created, err := s.AddItem(ctx, lessonID, coursedomain.KindStory, body, 0, p.SourceID)
-		if err != nil {
-			return nil, err
+		var created *coursedomain.LessonItem
+		if p.existing != nil {
+			updated, updateErr := s.repo.UpdateItemPayloadIfUnchanged(ctx, p.existing.ID, p.existing.Payload, body)
+			if updateErr != nil {
+				return nil, updateErr
+			}
+			if !updated {
+				return nil, ErrMediaJobConflict
+			}
+			created = p.existing
+			p.Action = "updated_published"
+		} else {
+			var createErr error
+			created, createErr = s.AddItem(ctx, lessonID, coursedomain.KindStory, body, 0, p.SourceID)
+			if createErr != nil {
+				return nil, createErr
+			}
+			if p.item.Publish {
+				p.Action = "created_published"
+			} else {
+				p.Action = "created_draft"
+			}
 		}
-		p.Action = "created_draft"
 		report.Created++
-		if s.mediaJobs != nil {
+		if s.mediaJobs != nil && !p.item.Publish {
 			job, queueErr := s.EnqueueMediaJob(ctx, created.ID)
 			if queueErr != nil {
 				p.Issues = append(p.Issues, issue("warning", "processing_queue_failed", "Draft was created; queue synchronization again from Admin Media."))
