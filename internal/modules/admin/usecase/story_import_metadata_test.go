@@ -171,3 +171,57 @@ func TestStoryImportQueuesOnlyNewDraftsWithOriginalPayload(t *testing.T) {
 		t.Fatalf("repeat import queued again: %+v %v", again, err)
 	}
 }
+
+func TestStoryImportStoresIllustrationsAndKeepsVerifiedTiming(t *testing.T) {
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	add := func(name string, body []byte) {
+		file, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("manifest.json", []byte(`{"schema":"leksuu.story-import.v1","items":[{"source_id":"gsn-de-0087","path":"items/story.json"}]}`))
+	add("items/story.json", []byte(`{"kind":"story","source_id":"gsn-de-0087","title":"Ich lese gerne!","language":"de","audio":"media/story.mp3","publish":false,"review":{"audio_transcript_match_verified":true},"transcript":[{"cue_id":"page-01","text":"Ich lese gerne!","start":0,"end":1.5,"translation":{"fa":"من دوست دارم بخوانم","ckb":"من حەز دەکەم بخوێنمەوە"}},{"cue_id":"page-02","text":"Ich lese gerne.","start":1.5,"end":3,"translation":{"fa":"من دوست دارم بخوانم","ckb":"من حەز دەکەم بخوێنمەوە"}}],"illustrations":[{"cue_id":"page-01","path":"images/01.jpg"},{"cue_id":"page-02","path":"images/02.jpg"}]}`))
+	add("media/story.mp3", []byte("ID3test data"))
+	image := []byte{0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9}
+	add("images/01.jpg", image)
+	add("images/02.jpg", image)
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store := &storyStore{}
+	svc := NewService(courserepo.NewMemoryCourseRepo(), nil, store)
+	jobs := &recordingJobStore{}
+	svc.SetMediaJobs(jobs)
+	preview, err := svc.ImportStoryArchive(context.Background(), archive.Bytes(), true)
+	if err != nil || preview.Valid != 1 || len(store.objects) != 0 {
+		t.Fatalf("dry run: %+v %v", preview, err)
+	}
+	staged, err := svc.ImportStoryArchive(context.Background(), archive.Bytes(), false)
+	if err != nil || staged.Created != 1 || jobs.enqueued != 0 {
+		t.Fatalf("verified draft: %+v %v", staged, err)
+	}
+	items, err := svc.AdminMedia(context.Background(), "story")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("admin media: %+v %v", items, err)
+	}
+	var payload struct {
+		Cover         string     `json:"cover"`
+		Transcript    []MediaCue `json:"transcript"`
+		Illustrations []struct {
+			CueID string `json:"cue_id"`
+			URL   string `json:"url"`
+		} `json:"illustrations"`
+	}
+	if err := json.Unmarshal(items[0].Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Illustrations) != 2 || payload.Cover != payload.Illustrations[0].URL || payload.Transcript[1].Start == nil || *payload.Transcript[1].Start != 1.5 {
+		t.Fatalf("illustrations or timing lost: %+v", payload)
+	}
+}

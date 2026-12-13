@@ -78,6 +78,7 @@ type storyArchiveItem struct {
 	Language              string                     `json:"language"`
 	CEFR                  string                     `json:"cefr"`
 	Cover                 string                     `json:"cover"`
+	Illustrations         []storyIllustration        `json:"illustrations"`
 	SourceID              string                     `json:"source_id"`
 	SourceURL             string                     `json:"source_url"`
 	SourceArticleURL      string                     `json:"source_article_url"`
@@ -109,6 +110,11 @@ type storyArchiveItem struct {
 	Position       int                        `json:"position"`
 	Publish        bool                       `json:"publish"`
 	Raw            map[string]json.RawMessage `json:"-"`
+}
+
+type storyIllustration struct {
+	CueID string `json:"cue_id"`
+	Path  string `json:"path"`
 }
 
 var partPattern = regexp.MustCompile(`(?i)(?:[,\s]+|\s*[—–-]\s*)part\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s*$`)
@@ -506,6 +512,23 @@ func parseStoryArchive(data []byte) ([]StoryImportItem, map[string]*zip.File, er
 		}
 		preview.item.Transcript = item.Transcript
 		preview.Transcript = len(item.Transcript)
+		illustrated := map[string]bool{}
+		for _, illustration := range item.Illustrations {
+			name, good := zipName(illustration.Path)
+			if illustration.CueID == "" || !cueIDs[illustration.CueID] || illustrated[illustration.CueID] || !good || files[name] == nil {
+				preview.Issues = append(preview.Issues, issue("error", "illustration_invalid", "An illustration must reference one existing cue ID and an archive file."))
+				continue
+			}
+			illustrated[illustration.CueID] = true
+			if strings.ToLower(path.Ext(name)) != ".jpg" && strings.ToLower(path.Ext(name)) != ".jpeg" {
+				preview.Issues = append(preview.Issues, issue("error", "illustration_type", "Illustrations must be JPEG files."))
+				continue
+			}
+			image, imageErr := readZipFile(files[name], 16<<20)
+			if imageErr != nil || len(image) < 4 || !bytes.HasPrefix(image, []byte{0xff, 0xd8, 0xff}) || !bytes.HasSuffix(image, []byte{0xff, 0xd9}) {
+				preview.Issues = append(preview.Issues, issue("error", "illustration_invalid", "Illustration is not a valid JPEG file."))
+			}
+		}
 		if len(item.Transcript) == 0 {
 			preview.Issues = append(preview.Issues, issue("error", "transcript_missing", fmt.Sprintf("A %s source transcript is required.", strings.ToUpper(item.Language))))
 		} else if len(item.Transcript) == 1 {
@@ -731,6 +754,26 @@ func (s *Service) ImportStoryArchive(ctx context.Context, data []byte, dryRun bo
 		if err != nil {
 			return nil, err
 		}
+		illustrations := make([]map[string]string, 0, len(p.item.Illustrations))
+		coverURL := p.item.Cover
+		for i, ref := range p.item.Illustrations {
+			name, _ := zipName(ref.Path)
+			image, readErr := readZipFile(files[name], 16<<20)
+			if readErr != nil {
+				return nil, readErr
+			}
+			imageSum := sha256.Sum256(image)
+			imageSHA := hex.EncodeToString(imageSum[:])
+			imageKey := "stories/" + p.SourceID + "/illustrations/" + ref.CueID + "-" + imageSHA[:16] + ".jpg"
+			imageURL, putErr := s.store.Put(ctx, imageKey, "image/jpeg", image)
+			if putErr != nil {
+				return nil, putErr
+			}
+			illustrations = append(illustrations, map[string]string{"cue_id": ref.CueID, "url": imageURL})
+			if i == 0 && len(p.item.Transcript) > 0 && ref.CueID == p.item.Transcript[0].CueID {
+				coverURL = imageURL
+			}
+		}
 		if lessonID == "" {
 			lessonID, err = s.ensureMediaLesson(ctx)
 			if err != nil {
@@ -747,7 +790,7 @@ func (s *Service) ImportStoryArchive(ctx context.Context, data []byte, dryRun bo
 		payload := map[string]any{
 			"title": p.item.Title, "author": p.item.Author, "description": p.item.Description,
 			"language": p.item.Language, "level": p.item.CEFR,
-			"cover": p.item.Cover, "url": url, "transcript": p.item.Transcript,
+			"cover": coverURL, "url": url, "transcript": p.item.Transcript, "illustrations": illustrations,
 			"source_id": p.item.SourceID, "source_url": firstNonEmpty(p.item.SourceURL, p.item.SourceArticleURL),
 			"source_audio_url": p.item.SourceAudioURL, "collection": p.item.Collection,
 			"collection_name": p.item.CollectionName, "collection_description": p.item.CollectionDescription, "collection_cover": p.item.CollectionCover,
@@ -787,7 +830,15 @@ func (s *Service) ImportStoryArchive(ctx context.Context, data []byte, dryRun bo
 			}
 		}
 		report.Created++
-		if s.mediaJobs != nil && !p.item.Publish {
+		var audioReview struct {
+			AudioTranscriptMatchVerified bool `json:"audio_transcript_match_verified"`
+		}
+		_ = json.Unmarshal(p.item.Review, &audioReview)
+		fullyTimed := len(p.item.Transcript) > 0
+		for _, cue := range p.item.Transcript {
+			fullyTimed = fullyTimed && cue.Start != nil && cue.End != nil && cue.TimingStatus != "not_in_audio"
+		}
+		if s.mediaJobs != nil && !p.item.Publish && !(fullyTimed && audioReview.AudioTranscriptMatchVerified) {
 			job, queueErr := s.EnqueueMediaJob(ctx, created.ID)
 			if queueErr != nil {
 				p.Issues = append(p.Issues, issue("warning", "processing_queue_failed", "Draft was created; queue synchronization again from Admin Media."))

@@ -16,6 +16,15 @@ def witness(probability=.95):
 
 
 class AutomaticPreparationTest(unittest.TestCase):
+    def test_reviewed_page_cues_skip_worker_pipeline(self):
+        payload = {"published": False, "url": "/media/story.mp3", "review": {"audio_transcript_match_verified": True},
+                   "transcript": [{"cue_id": "p1", "text": "Hallo", "start": 0, "end": 2,
+                                   "translation": {"fa": "سلام", "ckb": "سڵاو"}}]}
+        self.assertIsNone(next_stage("story", payload))
+        changed = copy.deepcopy(payload)
+        changed["transcript"][0]["end"] = None
+        self.assertEqual(next_stage("story", changed), ("synchronize", ""))
+
     def test_all_media_types_are_discovered_and_published_items_are_untouched(self):
         for kind in ("video", "music", "podcast", "story"):
             payload = {"published": False, "url": "/media/source.mp4"}

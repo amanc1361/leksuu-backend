@@ -89,12 +89,29 @@ def needs_story_synchronization(payload):
     transcript = payload.get("transcript") or []
     if not transcript:
         return True
+    if source_verified_page_timing(payload):
+        return False
     complete = all(cue.get("timing_status") == "not_in_audio" or exact_word_timing(cue)
                    for cue in transcript)
     if complete:
         return False
     return not (payload.get("alignment_version", 0) >= ALIGNMENT_VERSION and
                 payload.get("alignment_source") == alignment_identity(payload))
+
+
+def source_verified_page_timing(payload):
+    """Keep independently measured page boundaries for a reviewed source recording."""
+    cues = payload.get("transcript") or []
+    if not payload.get("review", {}).get("audio_transcript_match_verified") or not cues:
+        return False
+    previous = 0
+    for cue in cues:
+        start, end = cue.get("start"), cue.get("end")
+        if not cue.get("cue_id") or not cue.get("text") or not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or \
+                not math.isfinite(start) or not math.isfinite(end) or start < previous or end <= start:
+            return False
+        previous = end
+    return True
 
 
 def reconcile_story_jobs():

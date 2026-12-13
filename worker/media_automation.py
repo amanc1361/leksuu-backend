@@ -56,9 +56,28 @@ def publication_languages(kind, payload):
     return ("fa", "ckb")
 
 
+def reviewed_story_page_cues(payload):
+    cues = payload.get("transcript") or []
+    if not payload.get("review", {}).get("audio_transcript_match_verified") or not cues:
+        return False
+    previous = 0
+    for cue in cues:
+        start, end = cue.get("start"), cue.get("end")
+        if not cue.get("cue_id") or not cue.get("text") or not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or \
+                not math.isfinite(start) or not math.isfinite(end) or start < previous or end <= start or \
+                not all((cue.get("translation") or {}).get(lang) for lang in ("fa", "ckb")):
+            return False
+        previous = end
+    return True
+
+
 def next_stage(kind, payload):
     """Serial stages avoid invalidating another job's payload snapshot."""
     if kind not in ("video", "music", "podcast", "story") or payload.get("published") is not False or not payload.get("url"):
+        return None
+    # Reviewed page recordings already supply exact paragraph boundaries and
+    # source translations. Running ASR or translation would replace that data.
+    if kind == "story" and reviewed_story_page_cues(payload):
         return None
     if kind in ("video", "music") and (not payload.get("hls_manifest_key") or payload.get("hls_source") != media_source(payload)):
         return "transcode", ""
