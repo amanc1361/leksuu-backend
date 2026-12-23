@@ -169,3 +169,21 @@ func guardPublication(existing, replacement json.RawMessage) error {
 	}
 	return nil
 }
+
+// SearchEligible re-evaluates today's publication gate, even for legacy
+// publications. Never change the stored publication flag.
+func SearchEligible(kind string, payload json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(payload, &fields) != nil || string(fields["published"]) != "true" {
+		return false
+	}
+	if kind == "story" {
+		return publicationAllowed(payload, true)
+	}
+	if string(fields["media_kind"]) != `"`+kind+`"` {
+		return false
+	}
+	fields["published"] = json.RawMessage("false")
+	draft, err := json.Marshal(fields)
+	return err == nil && guardPublication(draft, payload) == nil
+}

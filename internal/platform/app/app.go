@@ -37,6 +37,7 @@ import (
 	coursedomain "github.com/leksuu/platform/internal/modules/course/domain"
 	courseusecase "github.com/leksuu/platform/internal/modules/course/usecase"
 	dictionary "github.com/leksuu/platform/internal/modules/dictionary"
+	"github.com/leksuu/platform/internal/modules/discovery"
 	gamification "github.com/leksuu/platform/internal/modules/gamification"
 	gamificationusecase "github.com/leksuu/platform/internal/modules/gamification/usecase"
 	media "github.com/leksuu/platform/internal/modules/media"
@@ -227,20 +228,21 @@ func New(cfg config.Config) (*App, error) {
 		MediaJobs:         repos.mediaJobs,
 	})
 
+	targetLanguage := func(ctx context.Context, userID string) (string, error) {
+		profile, err := authModule.Service().Profile(ctx, userID)
+		if err != nil {
+			return "", err
+		}
+		return profile.TargetLang, nil
+	}
 	courseModule := course.New(course.Deps{
-		Courses:  repos.courses,
-		Progress: repos.progress,
-		Rewarder: gamificationModule.Rewards(), // completing lessons/exercises grants XP
-		Premium:  billingModule.Service(),
-		Guard:    authModule.Authenticator(), // protected routes reuse auth middleware
-		Clock:    time.Now,
-		TargetLanguage: func(ctx context.Context, userID string) (string, error) {
-			profile, err := authModule.Service().Profile(ctx, userID)
-			if err != nil {
-				return "", err
-			}
-			return profile.TargetLang, nil
-		},
+		Courses:        repos.courses,
+		Progress:       repos.progress,
+		Rewarder:       gamificationModule.Rewards(), // completing lessons/exercises grants XP
+		Premium:        billingModule.Service(),
+		Guard:          authModule.Authenticator(), // protected routes reuse auth middleware
+		Clock:          time.Now,
+		TargetLanguage: targetLanguage,
 	})
 	// A learner's target language must be one the admin has enabled.
 	authModule.Service().SetTargetLangCheck(courseModule.Service().LanguageEnabled)
@@ -451,6 +453,9 @@ func New(cfg config.Config) (*App, error) {
 	})
 	authModule.Mount(mux, apiPrefix)
 	courseModule.Mount(mux, apiPrefix)
+	if source, ok := repos.courses.(discovery.Source); ok {
+		discovery.New(source).Mount(mux, apiPrefix, authModule.Authenticator(), billingModule.Service(), targetLanguage)
+	}
 	gamificationModule.Mount(mux, apiPrefix)
 	placementModule.Mount(mux, apiPrefix)
 	adminModule.Mount(mux, apiPrefix)
