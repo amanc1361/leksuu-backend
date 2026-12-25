@@ -456,8 +456,8 @@ func parseStoryArchive(data []byte) ([]StoryImportItem, map[string]*zip.File, er
 			preview.item.Language = "en"
 			preview.Language = "en"
 		}
-		if item.Language != "en" && item.Language != "de" {
-			preview.Issues = append(preview.Issues, issue("error", "language_invalid", "The source transcript language must be en or de."))
+		if item.Language != "en" && item.Language != "de" && item.Language != "fr" && item.Language != "tr" {
+			preview.Issues = append(preview.Issues, issue("error", "language_invalid", "The source transcript language must be en, de, fr, or tr."))
 		}
 		if item.TranscriptFile != "" && len(item.Transcript) == 0 {
 			name, good := zipName(item.TranscriptFile)

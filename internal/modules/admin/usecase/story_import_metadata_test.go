@@ -66,17 +66,19 @@ func metadataStoryZIPWithLanguage(t *testing.T, language string, cues []MediaCue
 	return data.Bytes()
 }
 
-func TestStoryImportAcceptsGermanAndRejectsUnsupportedSourceLanguages(t *testing.T) {
+func TestStoryImportAcceptsSupportedLanguagesAndRejectsUnsupportedSourceLanguages(t *testing.T) {
 	cues := []MediaCue{
 		{CueID: "p001", Text: "Guten Morgen.", Translation: map[string]string{"fa": "صبح بخیر.", "ckb": "بەیانی باش."}},
 		{CueID: "p002", Text: "Wie geht es dir?", Translation: map[string]string{"fa": "حالت چطور است؟", "ckb": "چۆنیت؟"}},
 	}
-	items, _, err := parseStoryArchive(metadataStoryZIPWithLanguage(t, "de", cues))
-	if err != nil || len(items) != 1 || !items[0].Valid || items[0].Language != "de" || items[0].Translations["fa"] != 2 || items[0].Translations["ckb"] != 2 {
-		t.Fatalf("valid German story rejected: %+v %v", items, err)
+	for _, lang := range []string{"de", "fr", "tr"} {
+		items, _, err := parseStoryArchive(metadataStoryZIPWithLanguage(t, lang, cues))
+		if err != nil || len(items) != 1 || !items[0].Valid || items[0].Language != lang || items[0].Translations["fa"] != 2 || items[0].Translations["ckb"] != 2 {
+			t.Fatalf("valid %s story rejected: %+v %v", lang, items, err)
+		}
 	}
 
-	items, _, err = parseStoryArchive(metadataStoryZIPWithLanguage(t, "fr", cues))
+	items, _, err := parseStoryArchive(metadataStoryZIPWithLanguage(t, "es", cues))
 	if err != nil || len(items) != 1 || items[0].Valid {
 		t.Fatalf("unsupported source language accepted: %+v %v", items, err)
 	}
