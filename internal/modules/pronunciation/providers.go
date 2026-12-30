@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
+	"github.com/leksuu/platform/internal/shared/providererr"
 )
 
 // stubScorer returns a deterministic, plausible assessment derived from the
@@ -61,6 +61,14 @@ type httpScorer struct {
 func (p httpScorer) Name() string { return "http" }
 
 func (p httpScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
+	a, err := p.score(ctx, in)
+	if err != nil {
+		providererr.Log(ctx, "pron", "http", "", err)
+	}
+	return a, err
+}
+
+func (p httpScorer) score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
 	if u, err := neturl.Parse(p.url); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, apperr.ErrBadRequest
 	}
@@ -87,12 +95,12 @@ func (p httpScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.As
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, providererr.Wrap(err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("pronunciation provider status %d", resp.StatusCode)
+		return nil, providererr.HTTP(resp.StatusCode, data, p.apiKey)
 	}
 	var a domain.Assessment
 	var shape map[string]json.RawMessage

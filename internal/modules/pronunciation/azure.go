@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
+	"github.com/leksuu/platform/internal/shared/providererr"
 )
 
 // azureScorer calls Azure AI Speech Pronunciation Assessment (REST).
@@ -49,6 +49,14 @@ func (p azureScorer) azureLocale(lang string) string {
 }
 
 func (p azureScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
+	a, err := p.score(ctx, in)
+	if err != nil {
+		providererr.Log(ctx, "pron", "azure", p.region, err)
+	}
+	return a, err
+}
+
+func (p azureScorer) score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
 	if p.key == "" || p.region == "" {
 		return nil, apperr.New("pronunciation.unavailable", apperr.KindConflict)
 	}
@@ -76,12 +84,12 @@ func (p azureScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.A
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, providererr.Wrap(err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("pronunciation provider status %d", resp.StatusCode)
+		return nil, providererr.HTTP(resp.StatusCode, data, p.key)
 	}
 	return parseAzureAssessment(data)
 }

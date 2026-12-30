@@ -64,5 +64,8 @@ func (m *Module) Service() *usecase.Service { return m.svc }
 
 func (m *Module) Mount(mux *http.ServeMux, prefix string) { m.handler.Mount(mux, prefix, m.guard) }
 
+// SetPronTester wires the pronunciation probe for POST /admin/ai/test.
+func (m *Module) SetPronTester(t usecase.PronTester) { m.svc.SetPronTester(t) }
+
 // SetPremium puts the coach behind the learning subscription.
 func (m *Module) SetPremium(p rest.Premium) { m.handler.SetPremium(p) }

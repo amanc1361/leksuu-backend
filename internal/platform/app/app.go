@@ -80,6 +80,7 @@ type App struct {
 
 func New(cfg config.Config) (*App, error) {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(log) // structured JSON for package-level slog (provider failures etc.)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -225,6 +226,7 @@ func New(cfg config.Config) (*App, error) {
 		Settings:     settingsModule.Service(),
 		Quota:        aiModule.Service(),
 	})
+	aiModule.SetPronTester(pronModule.Service())
 
 	var databaseBackups *backupusecase.Service
 	if repos.backups != nil {

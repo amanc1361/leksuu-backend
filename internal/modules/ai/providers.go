@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/leksuu/platform/internal/shared/apperr"
+	"github.com/leksuu/platform/internal/shared/providererr"
 )
 
 // stubProvider returns deterministic content so the whole pipeline runs and is
@@ -100,12 +101,12 @@ func (p openAIProvider) Complete(ctx context.Context, system, user string) (stri
 	}
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return "", err
+		return "", providererr.Wrap(err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("ai provider status %d", resp.StatusCode)
+		return "", providererr.HTTP(resp.StatusCode, data, p.apiKey)
 	}
 	var out struct {
 		Choices []struct {
@@ -115,7 +116,7 @@ func (p openAIProvider) Complete(ctx context.Context, system, user string) (stri
 		} `json:"choices"`
 	}
 	if json.Unmarshal(data, &out) != nil || len(out.Choices) == 0 {
-		return "", fmt.Errorf("ai provider: unexpected response")
+		return "", providererr.Wrap(fmt.Errorf("ai provider: unexpected response: %s", providererr.Snippet(data, p.apiKey)))
 	}
 	return stripThink(out.Choices[0].Message.Content), nil
 }

@@ -78,6 +78,7 @@ func (h *Handler) Mount(mux *http.ServeMux, prefix string, guard Guard) {
 	mux.Handle("POST "+prefix+"/ai/writing", guard.Require(http.HandlerFunc(h.Writing)))
 	mux.Handle("POST "+prefix+"/ai/chat", guard.Require(http.HandlerFunc(h.Chat)))
 	mux.Handle("GET "+prefix+"/ai/voice/config", guard.Require(http.HandlerFunc(h.VoiceConfig)))
+	mux.Handle("POST "+prefix+"/admin/ai/test", guard.RequireRole(roleAdmin, http.HandlerFunc(h.AdminTest)))
 	mux.Handle("GET "+prefix+"/admin/ai/usage", guard.RequireRole(roleAdmin, http.HandlerFunc(h.AdminUsage)))
 }
 
@@ -231,4 +232,23 @@ func (h *Handler) AdminUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	web.JSON(w, http.StatusOK, map[string]any{"days": days, "features": totals})
+}
+
+// AdminTest probes the provider configured for one AI feature
+// (chat|writing|pron) and reports ok/provider/model/latency/error so an
+// admin can verify key, model and connection from the panel.
+func (h *Handler) AdminTest(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Feature string `json:"feature"`
+	}
+	if json.NewDecoder(r.Body).Decode(&in) != nil {
+		web.Error(w, r, apperr.ErrBadRequest)
+		return
+	}
+	res, err := h.svc.TestProvider(r.Context(), in.Feature)
+	if err != nil {
+		web.Error(w, r, err)
+		return
+	}
+	web.JSON(w, http.StatusOK, res)
 }

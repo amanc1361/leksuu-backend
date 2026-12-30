@@ -15,6 +15,7 @@ import (
 	"github.com/leksuu/platform/internal/modules/ai/domain"
 	settingsdomain "github.com/leksuu/platform/internal/modules/settings/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
+	"github.com/leksuu/platform/internal/shared/providererr"
 )
 
 // Provider performs a single chat-style completion. Name identifies the backend.
@@ -41,11 +42,12 @@ var (
 )
 
 type Service struct {
-	provider Provider // env-configured fallback when no settings are wired
-	settings SettingsProvider
-	factory  ProviderFactory
-	usage    domain.UsageRepository
-	clock    func() time.Time
+	provider   Provider // env-configured fallback when no settings are wired
+	settings   SettingsProvider
+	factory    ProviderFactory
+	usage      domain.UsageRepository
+	pronTester PronTester
+	clock      func() time.Time
 	// quotaLocks serialize quota check+reserve per user (striped by user id
 	// hash) so concurrent requests cannot overshoot a cap. Per-process only.
 	quotaLocks [64]sync.Mutex
@@ -88,18 +90,21 @@ func (s *Service) buildProvider(cfg settingsdomain.AIProviderConfig, temperature
 // complete runs one completion on the feature provider, retrying once on the
 // configured fallback when it differs and the primary fails. Returns the raw
 // output and the name of the provider that actually answered.
-func (s *Service) complete(ctx context.Context, cfg settingsdomain.AISettings, feature settingsdomain.AIProviderConfig, system, user string) (string, string, error) {
+func (s *Service) complete(ctx context.Context, cfg settingsdomain.AISettings, featureName string, feature settingsdomain.AIProviderConfig, system, user string) (string, string, error) {
 	primary := s.buildProvider(feature, cfg.Temperature)
 	raw, err := primary.Complete(ctx, system, user)
 	if err == nil {
 		return raw, primary.Name(), nil
 	}
+	providererr.Log(ctx, featureName, feature.Provider, feature.Model, err)
 	if cfg.Fallback != feature {
 		fb := s.buildProvider(cfg.Fallback, cfg.Temperature)
 		if fb.Name() != primary.Name() {
-			if raw2, err2 := fb.Complete(ctx, system, user); err2 == nil {
+			raw2, err2 := fb.Complete(ctx, system, user)
+			if err2 == nil {
 				return raw2, fb.Name(), nil
 			}
+			providererr.Log(ctx, featureName+"-fallback", cfg.Fallback.Provider, cfg.Fallback.Model, err2)
 		}
 	}
 	return "", primary.Name(), err
@@ -130,7 +135,7 @@ func (s *Service) Translate(ctx context.Context, in domain.TranslateInput) (stri
 	user := fmt.Sprintf("Translate the word or phrase %q from %s to %s. Respond with only the translation.",
 		in.Text, in.FromLang, in.ToLang)
 	cfg := s.aiConfig(ctx)
-	raw, name, err := s.complete(ctx, cfg, cfg.Chat, systemPromptTranslate, user)
+	raw, name, err := s.complete(ctx, cfg, "translate", cfg.Chat, systemPromptTranslate, user)
 	if err != nil {
 		return "", name, err
 	}
@@ -174,7 +179,7 @@ func (s *Service) Draft(ctx context.Context, in domain.DraftInput) (*domain.Draf
 		in.TargetLang, in.Level, in.Topic, in.NativeLang, in.TargetLang)
 
 	cfg := s.aiConfig(ctx)
-	raw, name, err := s.complete(ctx, cfg, cfg.Writing, systemPrompt, user)
+	raw, name, err := s.complete(ctx, cfg, "draft", cfg.Writing, systemPrompt, user)
 	if err != nil {
 		return nil, name, err
 	}
@@ -205,7 +210,7 @@ func (s *Service) DraftVocab(ctx context.Context, in domain.VocabInput) ([]domai
 		n, in.Level, in.TargetLang, in.Topic, in.TargetLang, in.NativeLang, in.TargetLang)
 
 	cfg := s.aiConfig(ctx)
-	raw, name, err := s.complete(ctx, cfg, cfg.Writing, systemPromptVocab, user)
+	raw, name, err := s.complete(ctx, cfg, "vocab", cfg.Writing, systemPromptVocab, user)
 	if err != nil {
 		return nil, name, err
 	}
@@ -300,7 +305,7 @@ func (s *Service) WritingFeedback(ctx context.Context, in domain.WritingInput) (
 		"The learner studies %q at CEFR %s; their native language is %q. "+
 			"Correct and assess this text:\n%q",
 		in.TargetLang, in.Level, in.NativeLang, in.Text)
-	raw, name, err := s.complete(ctx, cfg, cfg.Writing, systemPromptWriting(cfg.ExplanationLang), user)
+	raw, name, err := s.complete(ctx, cfg, domain.FeatureWriting, cfg.Writing, systemPromptWriting(cfg.ExplanationLang), user)
 	if err != nil {
 		return nil, name, err
 	}
@@ -376,7 +381,7 @@ func (s *Service) Chat(ctx context.Context, in domain.ChatInput) (*domain.ChatRe
 			user += "Conversation so far:\n" + b.String()
 		}
 	}
-	raw, name, err := s.complete(ctx, cfg, cfg.Chat, systemPromptChat, user)
+	raw, name, err := s.complete(ctx, cfg, domain.FeatureChat, cfg.Chat, systemPromptChat, user)
 	if err != nil {
 		return nil, name, err
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
+	"github.com/leksuu/platform/internal/shared/providererr"
 )
 
 // llmScorer scores pronunciation with an audio-capable LLM (Gemini or OpenAI)
@@ -87,6 +88,14 @@ func pronLanguageName(lang string) string {
 }
 
 func (p llmScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
+	a, err := p.score(ctx, in)
+	if err != nil {
+		providererr.Log(ctx, "pron", p.provider, p.model, err)
+	}
+	return a, err
+}
+
+func (p llmScorer) score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
 	if !p.Available() {
 		return nil, apperr.New("pronunciation.unavailable", apperr.KindConflict)
 	}
@@ -121,12 +130,12 @@ func (p llmScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.Ass
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, providererr.Wrap(err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("pronunciation provider status %d", resp.StatusCode)
+		return nil, providererr.HTTP(resp.StatusCode, data, p.apiKey)
 	}
 	return parseLLMAssessment(data)
 }
