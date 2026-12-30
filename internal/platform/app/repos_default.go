@@ -3,6 +3,7 @@
 package app
 
 import (
+	airepo "github.com/leksuu/platform/internal/modules/ai/repo"
 	assignmentrepo "github.com/leksuu/platform/internal/modules/assignment/repo"
 	authrepo "github.com/leksuu/platform/internal/modules/auth/repo"
 	billingrepo "github.com/leksuu/platform/internal/modules/billing/repo"
@@ -44,5 +45,6 @@ func buildRepos(_ config.Config) (repositories, func(), error) {
 		notification:  notificationrepo.NewMemoryNotificationRepo(),
 		settings:      settingsrepo.NewMemorySettingsRepo(),
 		settingsPlans: settingsrepo.NewMemoryPlanRepo(),
+		aiUsage:       airepo.NewMemoryUsageRepo(),
 	}, func() {}, nil
 }

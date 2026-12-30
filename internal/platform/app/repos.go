@@ -2,6 +2,7 @@ package app
 
 import (
 	adminusecase "github.com/leksuu/platform/internal/modules/admin/usecase"
+	aidomain "github.com/leksuu/platform/internal/modules/ai/domain"
 	assignmentdomain "github.com/leksuu/platform/internal/modules/assignment/domain"
 	authdomain "github.com/leksuu/platform/internal/modules/auth/domain"
 	backupusecase "github.com/leksuu/platform/internal/modules/backup/usecase"
@@ -43,6 +44,7 @@ type repositories struct {
 	notification  notificationdomain.Repository
 	placement     placementdomain.Repository
 	settings      settingsdomain.Repository
+	aiUsage       aidomain.UsageRepository
 	settingsPlans settingsdomain.PlanRepository
 	recording     recordingdomain.Repository
 }

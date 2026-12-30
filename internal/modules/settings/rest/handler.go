@@ -34,7 +34,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, s)
+	web.JSON(w, http.StatusOK, s.Masked())
 }
 
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +48,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, s)
+	web.JSON(w, http.StatusOK, s.Masked())
 }
 
 // ListPlans returns every subscription plan (admin management view).

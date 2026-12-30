@@ -1,8 +1,25 @@
--- Default admin so the panel is usable out of the box. Idempotent.
+-- Development-only default admin so the panel is usable out of the box.
 --   email:    admin@leksuu.app
 --   password: leksuu-admin
--- Change the password after first login. (If this email self-registers instead,
--- the ADMIN_EMAILS bootstrap still grants the admin role on login.)
+--
+-- SECURITY: this seed creates an account with a PUBLISHED password and the
+-- admin role. It refuses to run unless the operator explicitly opts in for
+-- this session, so it cannot be applied to production by accident:
+--
+--   psql "$DATABASE_URL" -c "SET leksuu.allow_seed_admin='true'" \
+--        -f migrations/seeds/0002_admin_user.sql
+--
+-- For a real deployment do NOT use this seed. Create the first admin with
+-- ADMIN_BOOTSTRAP=true + ADMIN_EMAILS=<your email> + ADMIN_PASSWORD=<12+ chars>
+-- (see internal/platform/config). Registering/logging in with an admin email
+-- grants nothing.
+DO $$
+BEGIN
+  IF coalesce(current_setting('leksuu.allow_seed_admin', true), '') <> 'true' THEN
+    RAISE EXCEPTION 'seed admin refused: set leksuu.allow_seed_admin=true for this session (development only)';
+  END IF;
+END $$;
+
 BEGIN;
 
 INSERT INTO users (id, email, password_hash, display_name, native_lang, target_lang, cefr_level, status)

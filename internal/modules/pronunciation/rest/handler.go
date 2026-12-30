@@ -17,11 +17,26 @@ import (
 
 type Handler struct {
 	svc     *usecase.Service
-	premium Premium // optional; nil = no premium gate
+	premium Premium // optional; decides cap tier only
+	quota   Quota   // optional; per-user AI caps + usage ledger
 }
 
-func NewHandler(svc *usecase.Service, premium Premium) *Handler {
-	return &Handler{svc: svc, premium: premium}
+func NewHandler(svc *usecase.Service, premium Premium, quota Quota) *Handler {
+	return &Handler{svc: svc, premium: premium, quota: quota}
+}
+
+// tier resolves the caller's cap tier ("free" | "premium" | "pro").
+func (h *Handler) tier(r *http.Request, pr authn.Principal) string {
+	if pr.HasRole("admin") {
+		return "pro"
+	}
+	if h.premium == nil {
+		return "premium"
+	}
+	if err := h.premium.RequirePremium(r.Context(), pr.Subject); err == nil {
+		return "premium"
+	}
+	return "free"
 }
 
 const maxAudio = 8 << 20 // 8 MiB
@@ -32,8 +47,11 @@ func (h *Handler) Score(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, apperr.ErrInternal)
 		return
 	}
-	if h.premium != nil && !pr.HasRole("admin") {
-		if err := h.premium.RequirePremium(r.Context(), pr.Subject); err != nil {
+	release := func() {}
+	if h.quota != nil {
+		var err error
+		release, err = h.quota.ReserveQuota(r.Context(), pr.Subject, h.tier(r, pr), "pron", "", 1)
+		if err != nil {
 			web.Error(w, r, err)
 			return
 		}
@@ -61,6 +79,7 @@ func (h *Handler) Score(w http.ResponseWriter, r *http.Request) {
 		ContentType: hdr.Header.Get("Content-Type"),
 	})
 	if err != nil {
+		release()
 		if errors.Is(err, usecase.ErrScoringUnavailable) {
 			web.JSON(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]string{"code": "pronunciation.unavailable", "message": "Pronunciation assessment is not configured."}})
 			return
@@ -68,7 +87,7 @@ func (h *Handler) Score(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, err)
 		return
 	}
-	resp := map[string]any{"assessment": a, "provider": h.svc.ProviderName()}
+	resp := map[string]any{"assessment": a, "provider": h.svc.ProviderName(r.Context())}
 	if ls != nil {
 		resp["line_score"] = ls
 	}
@@ -76,7 +95,7 @@ func (h *Handler) Score(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Capabilities(w http.ResponseWriter, r *http.Request) {
-	web.JSON(w, http.StatusOK, map[string]any{"available": h.svc.Available(), "provider": h.svc.ProviderName()})
+	web.JSON(w, http.StatusOK, map[string]any{"available": h.svc.Available(r.Context()), "provider": h.svc.ProviderName(r.Context())})
 }
 
 func (h *Handler) Scores(w http.ResponseWriter, r *http.Request) {

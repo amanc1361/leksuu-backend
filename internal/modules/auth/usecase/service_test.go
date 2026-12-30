@@ -19,7 +19,6 @@ func newService() *usecase.Service {
 		security.NewRefreshFactory(),
 		time.Now,
 		usecase.Config{RefreshTTL: 24 * time.Hour},
-		nil,
 	)
 }
 
@@ -32,11 +31,11 @@ func TestRegisterValidationAndDuplicate(t *testing.T) {
 	if _, err := s.Register(ctx, usecase.RegisterInput{Email: "a@b.com", Password: ""}); err != domain.ErrPasswordRequired {
 		t.Fatalf("want ErrPasswordRequired, got %v", err)
 	}
-	u, err := s.Register(ctx, usecase.RegisterInput{Email: "A@B.com", Password: "pw", DisplayName: "A"})
+	u, err := s.Register(ctx, usecase.RegisterInput{Email: "A@B.com", Password: "password123", DisplayName: "A"})
 	if err != nil || u.PasswordHash != "" {
 		t.Fatalf("register failed or leaked hash: %v", err)
 	}
-	if _, err := s.Register(ctx, usecase.RegisterInput{Email: "a@b.com", Password: "pw"}); err != domain.ErrEmailTaken {
+	if _, err := s.Register(ctx, usecase.RegisterInput{Email: "a@b.com", Password: "password123"}); err != domain.ErrEmailTaken {
 		t.Fatalf("want ErrEmailTaken, got %v", err)
 	}
 }
@@ -44,12 +43,12 @@ func TestRegisterValidationAndDuplicate(t *testing.T) {
 func TestLoginAndRefreshReuse(t *testing.T) {
 	ctx := context.Background()
 	s := newService()
-	_, _ = s.Register(ctx, usecase.RegisterInput{Email: "u@x.com", Password: "pw", DisplayName: "U"})
+	_, _ = s.Register(ctx, usecase.RegisterInput{Email: "u@x.com", Password: "password123", DisplayName: "U"})
 
 	if _, err := s.Login(ctx, "u@x.com", "bad", "d1"); err != domain.ErrInvalidCredentials {
 		t.Fatalf("want ErrInvalidCredentials, got %v", err)
 	}
-	pair, err := s.Login(ctx, "u@x.com", "pw", "d1")
+	pair, err := s.Login(ctx, "u@x.com", "password123", "d1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +246,7 @@ func TestListUsersSortAndStatus(t *testing.T) {
 func TestUpdateProfileAcceptsOnlySupportedTargetLanguages(t *testing.T) {
 	s := newService()
 	ctx := context.Background()
-	u, err := s.Register(ctx, usecase.RegisterInput{Email: "lang@x.com", Password: "pw", DisplayName: "L"})
+	u, err := s.Register(ctx, usecase.RegisterInput{Email: "lang@x.com", Password: "password123", DisplayName: "L"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,11 +266,11 @@ func TestUpdateProfileAcceptsOnlySupportedTargetLanguages(t *testing.T) {
 func TestTranslationLanguageBelongsToAccountAndSurvivesProfileUpdates(t *testing.T) {
 	s := newService()
 	ctx := context.Background()
-	a, err := s.Register(ctx, usecase.RegisterInput{Email: "translation-a@example.com", Password: "pw", NativeLang: "ckb"})
+	a, err := s.Register(ctx, usecase.RegisterInput{Email: "translation-a@example.com", Password: "password123", NativeLang: "ckb"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.Register(ctx, usecase.RegisterInput{Email: "translation-b@example.com", Password: "pw", NativeLang: "fa"})
+	b, err := s.Register(ctx, usecase.RegisterInput{Email: "translation-b@example.com", Password: "password123", NativeLang: "fa"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +305,7 @@ func TestUpdateProfileFollowsLanguageTable(t *testing.T) {
 	ctx := context.Background()
 	enabled := map[string]bool{"en": true, "it": true}
 	s.SetTargetLangCheck(func(_ context.Context, code string) (bool, error) { return enabled[code], nil })
-	u, err := s.Register(ctx, usecase.RegisterInput{Email: "tbl@x.com", Password: "pw", DisplayName: "T"})
+	u, err := s.Register(ctx, usecase.RegisterInput{Email: "tbl@x.com", Password: "password123", DisplayName: "T"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +321,7 @@ func TestUpdateProfileFollowsLanguageTable(t *testing.T) {
 func TestSetAccountTypeIsExclusive(t *testing.T) {
 	s := newService()
 	ctx := context.Background()
-	u, err := s.Register(ctx, usecase.RegisterInput{Email: "type@x.com", Password: "pw", DisplayName: "T"})
+	u, err := s.Register(ctx, usecase.RegisterInput{Email: "type@x.com", Password: "password123", DisplayName: "T"})
 	if err != nil {
 		t.Fatal(err)
 	}

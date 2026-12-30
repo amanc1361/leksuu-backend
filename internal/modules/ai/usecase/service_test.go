@@ -15,7 +15,7 @@ func (f fakeProvider) Complete(context.Context, string, string) (string, error) 
 
 func TestDraftParsesFencedJSON(t *testing.T) {
 	svc := NewService(fakeProvider{out: "```json\n{\"title\":\"T\",\"story\":\"I go. I eat.\",\"story_translation\":\"x\",\"pov_questions\":[\"q1\"],\"exercises\":[{\"kind\":\"mcq\",\"prompt\":\"p\",\"options\":[\"a\",\"b\"],\"answer\":\"a\"}]}\n```"})
-	d, err := svc.Draft(context.Background(), domain.DraftInput{Topic: "cafe"})
+	d, _, err := svc.Draft(context.Background(), domain.DraftInput{Topic: "cafe"})
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -26,21 +26,21 @@ func TestDraftParsesFencedJSON(t *testing.T) {
 
 func TestDraftRejectsEmptyTopic(t *testing.T) {
 	svc := NewService(fakeProvider{out: "{}"})
-	if _, err := svc.Draft(context.Background(), domain.DraftInput{}); err == nil {
+	if _, _, err := svc.Draft(context.Background(), domain.DraftInput{}); err == nil {
 		t.Fatal("expected error on empty topic")
 	}
 }
 
 func TestDraftRejectsGarbage(t *testing.T) {
 	svc := NewService(fakeProvider{out: "not json at all"})
-	if _, err := svc.Draft(context.Background(), domain.DraftInput{Topic: "x"}); err == nil {
+	if _, _, err := svc.Draft(context.Background(), domain.DraftInput{Topic: "x"}); err == nil {
 		t.Fatal("expected error on non-JSON output")
 	}
 }
 
 func TestDraftVocabParsesArray(t *testing.T) {
 	svc := NewService(fakeProvider{out: "```json\n[{\"lemma\":\"hello\",\"meaning\":\"سلام\",\"example\":\"Hello!\"},{\"lemma\":\"water\",\"meaning\":\"آب\",\"example\":\"Water is good.\"}]\n```"})
-	items, err := svc.DraftVocab(context.Background(), domain.VocabInput{TargetLang: "en", NativeLang: "fa", Topic: "basics", Count: 2})
+	items, _, err := svc.DraftVocab(context.Background(), domain.VocabInput{TargetLang: "en", NativeLang: "fa", Topic: "basics", Count: 2})
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -51,14 +51,14 @@ func TestDraftVocabParsesArray(t *testing.T) {
 
 func TestDraftVocabRejectsObject(t *testing.T) {
 	svc := NewService(fakeProvider{out: "{\"not\":\"an array\"}"})
-	if _, err := svc.DraftVocab(context.Background(), domain.VocabInput{TargetLang: "en", Topic: "x"}); err == nil {
+	if _, _, err := svc.DraftVocab(context.Background(), domain.VocabInput{TargetLang: "en", Topic: "x"}); err == nil {
 		t.Fatal("expected error when output is not a JSON array")
 	}
 }
 
 func TestTranslateCleansOutput(t *testing.T) {
 	svc := NewService(fakeProvider{out: "  \"Hallo\"\n"})
-	out, err := svc.Translate(context.Background(), domain.TranslateInput{Text: "hello", FromLang: "en", ToLang: "de"})
+	out, _, err := svc.Translate(context.Background(), domain.TranslateInput{Text: "hello", FromLang: "en", ToLang: "de"})
 	if err != nil {
 		t.Fatalf("unexpected: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestTranslateCleansOutput(t *testing.T) {
 
 func TestTranslateRejectsEmpty(t *testing.T) {
 	svc := NewService(fakeProvider{out: "x"})
-	if _, err := svc.Translate(context.Background(), domain.TranslateInput{Text: "  "}); err == nil {
+	if _, _, err := svc.Translate(context.Background(), domain.TranslateInput{Text: "  "}); err == nil {
 		t.Fatal("expected error on empty text")
 	}
 }
@@ -79,7 +79,7 @@ func TestTranslateRejectsEmpty(t *testing.T) {
 func TestWritingFeedbackParses(t *testing.T) {
 	svc := NewService(fakeProvider{out: "```json\n{\"corrected\":\"I go home.\",\"cefr\":\"A1\",\"score\":80," +
 		"\"summary\":\"خوب بود\",\"issues\":[{\"original\":\"I goes\",\"suggestion\":\"I go\",\"explanation\":\"با I فعل ساده می‌آید\"}]}\n```"})
-	fb, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "I goes home"})
+	fb, _, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "I goes home"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,14 +90,14 @@ func TestWritingFeedbackParses(t *testing.T) {
 
 func TestWritingFeedbackRejectsEmptyText(t *testing.T) {
 	svc := NewService(fakeProvider{out: "{}"})
-	if _, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "   "}); err == nil {
+	if _, _, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "   "}); err == nil {
 		t.Fatal("expected error for empty text")
 	}
 }
 
 func TestWritingFeedbackClampsScore(t *testing.T) {
 	svc := NewService(fakeProvider{out: "{\"corrected\":\"x\",\"cefr\":\"A2\",\"score\":150,\"summary\":\"s\",\"issues\":[]}"})
-	fb, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "x"})
+	fb, _, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,18 +108,21 @@ func TestWritingFeedbackClampsScore(t *testing.T) {
 
 func TestChatParses(t *testing.T) {
 	svc := NewService(fakeProvider{out: "{\"reply\":\"Hi! How are you?\",\"translation\":\"سلام! حالت چطوره؟\"}"})
-	rep, err := svc.Chat(context.Background(), domain.ChatInput{Messages: []domain.ChatMessage{{Role: "user", Content: "hi"}}})
+	rep, _, err := svc.Chat(context.Background(), domain.ChatInput{Messages: []domain.ChatMessage{{Role: "user", Content: "hi"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Reply == "" || rep.Translation == "" {
+	if rep.Reply == "" {
 		t.Fatalf("unexpected reply: %+v", rep)
+	}
+	if rep.Translation != "" {
+		t.Fatalf("chat must be target-language only, got translation %q", rep.Translation)
 	}
 }
 
 func TestChatRejectsEmptyHistory(t *testing.T) {
 	svc := NewService(fakeProvider{out: "{}"})
-	if _, err := svc.Chat(context.Background(), domain.ChatInput{}); err == nil {
+	if _, _, err := svc.Chat(context.Background(), domain.ChatInput{}); err == nil {
 		t.Fatal("expected error for empty messages")
 	}
 }
@@ -140,7 +143,7 @@ func TestChatRoleplayOpensWithoutHistory(t *testing.T) {
 	var user string
 	svc := NewService(recordingProvider{out: `{"reply":"Hi, I'm Sam. What's your name?","translation":"x"}`, user: &user})
 	sc := &domain.ChatScenario{Title: "Giving your name", Goal: "Say your name and ask for someone else's name", AIRole: "a new colleague"}
-	rep, err := svc.Chat(context.Background(), domain.ChatInput{Scenario: sc})
+	rep, _, err := svc.Chat(context.Background(), domain.ChatInput{Scenario: sc})
 	if err != nil || rep.Reply == "" {
 		t.Fatalf("roleplay opening failed: %v", err)
 	}
@@ -149,7 +152,7 @@ func TestChatRoleplayOpensWithoutHistory(t *testing.T) {
 			t.Fatalf("prompt is missing %q:\n%s", want, user)
 		}
 	}
-	if _, err := svc.Chat(context.Background(), domain.ChatInput{Scenario: &domain.ChatScenario{}}); err == nil {
+	if _, _, err := svc.Chat(context.Background(), domain.ChatInput{Scenario: &domain.ChatScenario{}}); err == nil {
 		t.Fatal("an empty scenario with no history must be rejected")
 	}
 }

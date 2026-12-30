@@ -8,20 +8,27 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/leksuu/platform/internal/modules/ai/domain"
 	"github.com/leksuu/platform/internal/modules/ai/rest"
 	"github.com/leksuu/platform/internal/modules/ai/usecase"
+	settingsdomain "github.com/leksuu/platform/internal/modules/settings/domain"
 )
 
 type Deps struct {
-	ProviderKind    string // "stub" | "openai"
+	ProviderKind    string // "stub" | "openai" (env fallback; admin settings win live)
 	BaseURL         string
 	Model           string
 	APIKey          string
 	DisableThinking bool
 	Guard           rest.Guard
+	// Settings supplies live admin AI configuration (optional).
+	Settings usecase.SettingsProvider
+	// Usage is the usage ledger behind per-user caps (optional).
+	Usage domain.UsageRepository
 }
 
 type Module struct {
+	svc     *usecase.Service
 	handler *rest.Handler
 	guard   rest.Guard
 }
@@ -30,12 +37,30 @@ func New(d Deps) *Module {
 	var p usecase.Provider
 	switch d.ProviderKind {
 	case "openai":
-		p = openAIProvider{baseURL: d.BaseURL, model: d.Model, apiKey: d.APIKey, noThink: d.DisableThinking, client: &http.Client{Timeout: 120 * time.Second}}
+		p = openAIProvider{baseURL: d.BaseURL, model: d.Model, apiKey: d.APIKey, temperature: 0.4, noThink: d.DisableThinking, client: &http.Client{Timeout: 120 * time.Second}}
 	default:
 		p = stubProvider{}
 	}
-	return &Module{handler: rest.NewHandler(usecase.NewService(p)), guard: d.Guard}
+	svc := usecase.NewService(p)
+	// Providers are rebuilt per request from admin settings, so switching
+	// model/provider in the panel takes effect without a redeploy.
+	svc.SetProviderFactory(func(cfg settingsdomain.AIProviderConfig, temperature float64) usecase.Provider {
+		if cfg.Provider == "openai_compatible" {
+			return openAIProvider{baseURL: cfg.BaseURL, model: cfg.Model, apiKey: cfg.APIKey, temperature: temperature, noThink: d.DisableThinking, client: &http.Client{Timeout: 120 * time.Second}}
+		}
+		return stubProvider{}
+	})
+	if d.Settings != nil {
+		svc.SetSettingsProvider(d.Settings)
+	}
+	if d.Usage != nil {
+		svc.SetUsageRepository(d.Usage)
+	}
+	return &Module{svc: svc, handler: rest.NewHandler(svc), guard: d.Guard}
 }
+
+// Service exposes the AI usecase (quota checks for pronunciation, reports).
+func (m *Module) Service() *usecase.Service { return m.svc }
 
 func (m *Module) Mount(mux *http.ServeMux, prefix string) { m.handler.Mount(mux, prefix, m.guard) }
 

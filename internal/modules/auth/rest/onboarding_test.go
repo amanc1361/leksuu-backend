@@ -17,7 +17,7 @@ func TestOnboardingRoutesRequireAccountAndKeepAnswersIsolated(t *testing.T) {
 	jwt := security.NewJWT([]byte("onboarding-test-secret"), 15*time.Minute, time.Now)
 	svc := usecase.NewService(repo.NewMemoryUserRepo(), repo.NewMemoryTokenRepo(),
 		security.NewPasswordHasher(), jwt, security.NewRefreshFactory(), time.Now,
-		usecase.Config{RefreshTTL: 24 * time.Hour}, nil)
+		usecase.Config{RefreshTTL: 24 * time.Hour})
 	first, err := svc.Register(t.Context(), usecase.RegisterInput{Email: "first@example.com", Password: "password", DisplayName: "First"})
 	if err != nil {
 		t.Fatal(err)

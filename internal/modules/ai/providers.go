@@ -23,11 +23,12 @@ func (stubProvider) Name() string { return "stub" }
 func (stubProvider) Complete(_ context.Context, system, _ string) (string, error) {
 	if strings.Contains(system, "writing coach") {
 		return `{"corrected":"I go to the cafe. I drink coffee.","cefr":"A1","score":78,` +
-			`"summary":"نوشته‌ی خوبی بود؛ چند خطای کوچک اصلاح شد.",` +
-			`"issues":[{"original":"I goes","suggestion":"I go","explanation":"با I از شکلِ ساده‌ی فعل استفاده کن."}]}`, nil
+			`"summary":"Good writing! I fixed a few small mistakes.",` +
+			`"issues":[{"original":"I goes","suggestion":"I go","explanation":"With \"I\", use the simple form of the verb."}]}`, nil
 	}
 	if strings.Contains(system, "conversation tutor") {
-		return `{"reply":"Nice! What food do you like?","translation":"عالی! چه غذایی دوست داری؟"}`, nil
+		// Target-language only: the stub never returns a translation.
+		return `{"reply":"Nice! What food do you like?"}`, nil
 	}
 	if strings.Contains(system, "translator") {
 		return "ترجمهٔ نمونه", nil
@@ -51,11 +52,12 @@ func (stubProvider) Complete(_ context.Context, system, _ string) (string, error
 // openAIProvider calls any OpenAI-compatible chat endpoint (vLLM, Ollama, etc.).
 // baseURL should point at the API root that exposes /chat/completions.
 type openAIProvider struct {
-	baseURL string
-	model   string
-	apiKey  string
-	noThink bool // append /no_think so reasoning models (Qwen3) return the answer directly
-	client  *http.Client
+	baseURL     string
+	model       string
+	apiKey      string
+	temperature float64
+	noThink     bool // append /no_think so reasoning models (Qwen3) return the answer directly
+	client      *http.Client
 }
 
 // thinkRe matches a <think>...</think> reasoning block some models inline.
@@ -81,7 +83,7 @@ func (p openAIProvider) Complete(ctx context.Context, system, user string) (stri
 	}
 	payload := map[string]any{
 		"model":       p.model,
-		"temperature": 0.4,
+		"temperature": p.temperature,
 		"messages": []map[string]string{
 			{"role": "system", "content": system},
 			{"role": "user", "content": u},

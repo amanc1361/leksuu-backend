@@ -29,7 +29,6 @@ type Service struct {
 	refresh      RefreshTokenFactory
 	clock        Clock
 	cfg          Config
-	adminEmails  map[string]bool
 	subLookup    SubscriptionLookup
 	onChange     func(userID string)
 }
@@ -82,21 +81,24 @@ func NewService(
 	refresh RefreshTokenFactory,
 	clock Clock,
 	cfg Config,
-	adminEmails []string,
 ) *Service {
-	set := make(map[string]bool, len(adminEmails))
-	for _, e := range adminEmails {
-		set[e] = true
-	}
 	return &Service{users: users, tokens: tokens, hasher: hasher, issuer: issuer,
-		refresh: refresh, clock: clock, cfg: cfg, adminEmails: set}
+		refresh: refresh, clock: clock, cfg: cfg}
 }
 
-// ensureAdmin grants the admin role to configured bootstrap emails (idempotent).
-func (s *Service) ensureAdmin(ctx context.Context, userID, email string) {
-	if s.adminEmails[email] {
-		_ = s.users.AssignRole(ctx, userID, domain.RoleAdmin)
+// MinPasswordLength is the minimum accepted password length (register,
+// change, admin reset). Existing shorter passwords still log in; they are
+// only rejected when set.
+const MinPasswordLength = 8
+
+func validatePassword(pw string) error {
+	if pw == "" {
+		return domain.ErrPasswordRequired
 	}
+	if len([]rune(pw)) < MinPasswordLength {
+		return domain.ErrPasswordTooShort
+	}
+	return nil
 }
 
 type TokenPair struct {
@@ -117,8 +119,8 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*domain.User,
 	if !validEmail(email) {
 		return nil, domain.ErrEmailInvalid
 	}
-	if in.Password == "" {
-		return nil, domain.ErrPasswordRequired
+	if err := validatePassword(in.Password); err != nil {
+		return nil, err
 	}
 	hash, err := s.hasher.Hash(in.Password)
 	if err != nil {
@@ -144,17 +146,23 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*domain.User,
 	if err := s.users.AssignRole(ctx, u.ID, domain.RoleStudent); err != nil {
 		return nil, apperr.ErrInternal
 	}
-	s.ensureAdmin(ctx, u.ID, u.Email)
 	u.PasswordHash = ""
 	return u, nil
 }
 
+// dummyHash is verified against when the account does not exist, so login
+// timing does not reveal whether an email is registered.
+const dummyHash = "pbkdf2_sha256$210000$WN6QkEQbNCiJlw5Ze7s7mw$5sHcPxjlweQT5rHhcKYfFjQHSvdpmxjL8HRTTjDl70U"
+
 func (s *Service) Login(ctx context.Context, email, password, deviceID string) (*TokenPair, error) {
 	u, err := s.users.ByEmail(ctx, normalizeEmail(email))
-	if err != nil || !u.IsActive() || !s.hasher.Verify(u.PasswordHash, password) {
+	if err != nil || u == nil {
+		_ = s.hasher.Verify(dummyHash, password)
 		return nil, domain.ErrInvalidCredentials
 	}
-	s.ensureAdmin(ctx, u.ID, u.Email)
+	if !u.IsActive() || !s.hasher.Verify(u.PasswordHash, password) {
+		return nil, domain.ErrInvalidCredentials
+	}
 	return s.issue(ctx, u.ID, id.New(), deviceID)
 }
 
@@ -245,8 +253,8 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, in UpdatePro
 
 // ChangePassword verifies the current password and sets a new one.
 func (s *Service) ChangePassword(ctx context.Context, userID, current, next string) error {
-	if next == "" {
-		return domain.ErrPasswordRequired
+	if err := validatePassword(next); err != nil {
+		return err
 	}
 	u, err := s.users.ByID(ctx, userID)
 	if err != nil {
@@ -259,7 +267,17 @@ func (s *Service) ChangePassword(ctx context.Context, userID, current, next stri
 	if err != nil {
 		return apperr.ErrInternal
 	}
-	return s.users.UpdatePasswordHash(ctx, userID, hash)
+	if err := s.users.UpdatePasswordHash(ctx, userID, hash); err != nil {
+		return err
+	}
+	// Every existing session dies with the old password: a stolen refresh
+	// token must not survive the change that was meant to lock it out.
+	return s.tokens.RevokeAllForUser(ctx, userID)
+}
+
+// LogoutAll revokes every refresh token of the user (all devices).
+func (s *Service) LogoutAll(ctx context.Context, userID string) error {
+	return s.tokens.RevokeAllForUser(ctx, userID)
 }
 
 // CreateUser provisions a new account with a password (admin-initiated, e.g.
@@ -282,8 +300,8 @@ func (s *Service) RemoveRole(ctx context.Context, userID, role string) error {
 // AdminSetPassword resets a user's password without the current one (admin-only;
 // callers must authorize). Used to (re)set a teacher's password.
 func (s *Service) AdminSetPassword(ctx context.Context, userID, next string) error {
-	if next == "" {
-		return domain.ErrPasswordRequired
+	if err := validatePassword(next); err != nil {
+		return err
 	}
 	if _, err := s.users.ByID(ctx, userID); err != nil {
 		return err
@@ -292,7 +310,10 @@ func (s *Service) AdminSetPassword(ctx context.Context, userID, next string) err
 	if err != nil {
 		return apperr.ErrInternal
 	}
-	return s.users.UpdatePasswordHash(ctx, userID, hash)
+	if err := s.users.UpdatePasswordHash(ctx, userID, hash); err != nil {
+		return err
+	}
+	return s.tokens.RevokeAllForUser(ctx, userID)
 }
 
 func validCEFR(c string) bool {
@@ -303,40 +324,57 @@ func validCEFR(c string) bool {
 	return false
 }
 
-// EnsureAdmin makes sure an admin account exists for the given email. If the
-// user does not exist it is created with the provided password; either way the
-// admin role is granted. Idempotent — safe to run on every startup, in both
-// in-memory and Postgres modes.
-func (s *Service) EnsureAdmin(ctx context.Context, email, password string) error {
+// BootstrapFirstAdmin creates the FIRST admin account, and only that: it is
+// a no-op when any admin already exists, and it refuses to promote an
+// already-registered account (an attacker could have pre-registered the
+// bootstrap email). It never runs implicitly on register/login; the caller
+// must opt in explicitly (ADMIN_BOOTSTRAP=true). Returns whether it created
+// the account.
+func (s *Service) BootstrapFirstAdmin(ctx context.Context, email, password string) (bool, error) {
 	email = normalizeEmail(email)
 	if email == "" || password == "" {
-		return nil
+		return false, nil
 	}
-	u, err := s.users.ByEmail(ctx, email)
+	if len([]rune(password)) < 12 {
+		return false, domain.ErrPasswordTooShort
+	}
+	hasAdmin, err := s.users.HasAnyRole(ctx, domain.RoleAdmin)
 	if err != nil {
-		if !errors.Is(err, domain.ErrUserNotFound) {
-			return err
-		}
-		hash, herr := s.hasher.Hash(password)
-		if herr != nil {
-			return apperr.ErrInternal
-		}
-		u = &domain.User{
-			Email:        email,
-			PasswordHash: hash,
-			DisplayName:  "Leksuu Admin",
-			NativeLang:   domain.DefaultNativeLang,
-			TargetLang:   domain.DefaultTargetLang,
-			CEFR:         domain.DefaultCEFR,
-			Status:       domain.StatusActive,
-			CreatedAt:    s.clock(),
-		}
-		if cerr := s.users.Create(ctx, u); cerr != nil {
-			return cerr
-		}
-		_ = s.users.AssignRole(ctx, u.ID, domain.RoleStudent)
+		return false, err
 	}
-	return s.users.AssignRole(ctx, u.ID, domain.RoleAdmin)
+	if hasAdmin {
+		return false, nil
+	}
+	if _, err := s.users.ByEmail(ctx, email); err == nil {
+		// Email already registered by someone: never promote it.
+		return false, apperr.New("auth.bootstrap_email_taken", apperr.KindConflict)
+	} else if !errors.Is(err, domain.ErrUserNotFound) {
+		return false, err
+	}
+	hash, herr := s.hasher.Hash(password)
+	if herr != nil {
+		return false, apperr.ErrInternal
+	}
+	u := &domain.User{
+		Email:        email,
+		PasswordHash: hash,
+		DisplayName:  "Leksuu Admin",
+		NativeLang:   domain.DefaultNativeLang,
+		TargetLang:   domain.DefaultTargetLang,
+		CEFR:         domain.DefaultCEFR,
+		Status:       domain.StatusActive,
+		CreatedAt:    s.clock(),
+	}
+	if cerr := s.users.Create(ctx, u); cerr != nil {
+		return false, cerr
+	}
+	if err := s.users.AssignRole(ctx, u.ID, domain.RoleStudent); err != nil {
+		return false, err
+	}
+	if err := s.users.AssignRole(ctx, u.ID, domain.RoleAdmin); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Profile returns the user behind an authenticated request (for /me).

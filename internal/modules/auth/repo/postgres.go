@@ -129,6 +129,18 @@ func (r *PostgresTokenRepo) Revoke(ctx context.Context, id string) error {
 	return err
 }
 
+func (r *PostgresUserRepo) HasAnyRole(ctx context.Context, role string) (bool, error) {
+	var exists bool
+	err := r.pool.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE r.name=$1)`, role).Scan(&exists)
+	return exists, err
+}
+
+func (r *PostgresTokenRepo) RevokeAllForUser(ctx context.Context, userID string) error {
+	_, err := r.pool.Exec(ctx, `UPDATE refresh_tokens SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, userID)
+	return err
+}
+
 func (r *PostgresTokenRepo) RevokeFamily(ctx context.Context, familyID string) error {
 	_, err := r.pool.Exec(ctx, `UPDATE refresh_tokens SET revoked_at=now() WHERE family_id=$1 AND revoked_at IS NULL`, familyID)
 	return err

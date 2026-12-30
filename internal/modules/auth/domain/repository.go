@@ -10,6 +10,8 @@ type UserRepository interface {
 	ByEmail(ctx context.Context, email string) (*User, error)
 	ByID(ctx context.Context, id string) (*User, error)
 	Roles(ctx context.Context, userID string) ([]string, error)
+	// HasAnyRole reports whether at least one user holds the role (first-admin bootstrap guard).
+	HasAnyRole(ctx context.Context, role string) (bool, error)
 	AssignRole(ctx context.Context, userID, role string) error
 	RemoveRole(ctx context.Context, userID, role string) error
 	ListUsers(ctx context.Context, query, role, subMode string, subscriberIDs []string, sort string, limit, offset int) ([]User, int, error)
@@ -24,4 +26,6 @@ type TokenRepository interface {
 	ByHash(ctx context.Context, hash string) (*RefreshToken, error)
 	Revoke(ctx context.Context, id string) error
 	RevokeFamily(ctx context.Context, familyID string) error
+	// RevokeAllForUser revokes every refresh token of a user (password change/reset, logout-all).
+	RevokeAllForUser(ctx context.Context, userID string) error
 }

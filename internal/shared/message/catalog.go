@@ -82,6 +82,16 @@ var catalog = map[string]map[string]string{
 		LocaleFa:  "رمز عبور الزامی است.",
 		LocaleCkb: "وشەی نهێنی پێویستە.",
 	},
+	"auth.password_too_short": {
+		LocaleEn:  "Password must be at least 8 characters.",
+		LocaleFa:  "رمز عبور باید دست‌کم ۸ نویسه باشد.",
+		LocaleCkb: "وشەی نهێنی دەبێت لانیکەم ٨ پیت بێت.",
+	},
+	"auth.rate_limited": {
+		LocaleEn:  "Too many attempts. Please wait and try again.",
+		LocaleFa:  "تلاش‌های زیادی انجام شده است؛ کمی صبر کنید و دوباره تلاش کنید.",
+		LocaleCkb: "هەوڵی زۆر دراوە؛ تکایە چاوەڕوان بکە و دووبارە هەوڵ بدە.",
+	},
 	"auth.refresh_required": {
 		LocaleEn:  "A refresh token is required.",
 		LocaleFa:  "توکن تازه‌سازی الزامی است.",

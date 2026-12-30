@@ -9,8 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/leksuu/platform/internal/modules/ai/domain"
+	settingsdomain "github.com/leksuu/platform/internal/modules/settings/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
 )
 
@@ -20,11 +23,87 @@ type Provider interface {
 	Complete(ctx context.Context, system, user string) (string, error)
 }
 
-type Service struct{ provider Provider }
+// SettingsProvider supplies the live admin-managed AI configuration. The
+// settings module's service satisfies it.
+type SettingsProvider interface {
+	AISettings(ctx context.Context) (settingsdomain.AISettings, error)
+}
 
-func NewService(p Provider) *Service { return &Service{provider: p} }
+// ProviderFactory builds a completion provider from admin settings. The ai
+// module facade supplies it (stub / OpenAI-compatible adapters live there).
+type ProviderFactory func(cfg settingsdomain.AIProviderConfig, temperature float64) Provider
+
+var (
+	// ErrDisabled is returned when the admin has switched the AI coach off.
+	ErrDisabled = apperr.New("ai.disabled", apperr.KindForbidden)
+	// ErrQuotaExceeded is returned when a per-user cap is reached.
+	ErrQuotaExceeded = apperr.New("ai.quota_exceeded", apperr.KindForbidden)
+)
+
+type Service struct {
+	provider Provider // env-configured fallback when no settings are wired
+	settings SettingsProvider
+	factory  ProviderFactory
+	usage    domain.UsageRepository
+	clock    func() time.Time
+	// quotaLocks serialize quota check+reserve per user (striped by user id
+	// hash) so concurrent requests cannot overshoot a cap. Per-process only.
+	quotaLocks [64]sync.Mutex
+}
+
+func NewService(p Provider) *Service { return &Service{provider: p, clock: time.Now} }
+
+// SetSettingsProvider wires live admin settings (read on every request).
+func (s *Service) SetSettingsProvider(sp SettingsProvider) { s.settings = sp }
+
+// SetProviderFactory wires construction of providers from admin settings.
+func (s *Service) SetProviderFactory(f ProviderFactory) { s.factory = f }
+
+// SetUsageRepository wires the usage ledger behind caps and reporting.
+func (s *Service) SetUsageRepository(r domain.UsageRepository) { s.usage = r }
 
 func (s *Service) ProviderName() string { return s.provider.Name() }
+
+// aiConfig resolves the effective AI settings for one request: live admin
+// settings when wired, otherwise defaults (env provider still applies).
+func (s *Service) aiConfig(ctx context.Context) settingsdomain.AISettings {
+	if s.settings != nil {
+		if cfg, err := s.settings.AISettings(ctx); err == nil {
+			cfg.Normalize()
+			return cfg
+		}
+	}
+	return settingsdomain.DefaultAISettings()
+}
+
+// buildProvider constructs the provider for one feature config; without a
+// factory (tests, env-only wiring) the env provider serves everything.
+func (s *Service) buildProvider(cfg settingsdomain.AIProviderConfig, temperature float64) Provider {
+	if s.factory == nil {
+		return s.provider
+	}
+	return s.factory(cfg, temperature)
+}
+
+// complete runs one completion on the feature provider, retrying once on the
+// configured fallback when it differs and the primary fails. Returns the raw
+// output and the name of the provider that actually answered.
+func (s *Service) complete(ctx context.Context, cfg settingsdomain.AISettings, feature settingsdomain.AIProviderConfig, system, user string) (string, string, error) {
+	primary := s.buildProvider(feature, cfg.Temperature)
+	raw, err := primary.Complete(ctx, system, user)
+	if err == nil {
+		return raw, primary.Name(), nil
+	}
+	if cfg.Fallback != feature {
+		fb := s.buildProvider(cfg.Fallback, cfg.Temperature)
+		if fb.Name() != primary.Name() {
+			if raw2, err2 := fb.Complete(ctx, system, user); err2 == nil {
+				return raw2, fb.Name(), nil
+			}
+		}
+	}
+	return "", primary.Name(), err
+}
 
 const systemPrompt = `You are a language-learning content author. ` +
 	`Produce A1-friendly content for a learner. ` +
@@ -41,24 +120,25 @@ const systemPromptTranslate = `You are a precise bilingual translator. ` +
 	`no quotes, no romanization, no notes, no extra text.`
 
 // Translate returns the meaning of a word/phrase in the target language.
-func (s *Service) Translate(ctx context.Context, in domain.TranslateInput) (string, error) {
+func (s *Service) Translate(ctx context.Context, in domain.TranslateInput) (string, string, error) {
 	if strings.TrimSpace(in.Text) == "" {
-		return "", apperr.ErrBadRequest
+		return "", "", apperr.ErrBadRequest
 	}
 	if in.ToLang == "" {
 		in.ToLang = "fa"
 	}
 	user := fmt.Sprintf("Translate the word or phrase %q from %s to %s. Respond with only the translation.",
 		in.Text, in.FromLang, in.ToLang)
-	raw, err := s.provider.Complete(ctx, systemPromptTranslate, user)
+	cfg := s.aiConfig(ctx)
+	raw, name, err := s.complete(ctx, cfg, cfg.Chat, systemPromptTranslate, user)
 	if err != nil {
-		return "", err
+		return "", name, err
 	}
 	out := cleanTranslation(raw)
 	if out == "" {
-		return "", apperr.New("ai.bad_output", apperr.KindValidation)
+		return "", name, apperr.New("ai.bad_output", apperr.KindValidation)
 	}
-	return out, nil
+	return out, name, nil
 }
 
 // cleanTranslation strips fences/quotes and keeps the first non-empty line.
@@ -76,9 +156,9 @@ func cleanTranslation(raw string) string {
 	return ""
 }
 
-func (s *Service) Draft(ctx context.Context, in domain.DraftInput) (*domain.Draft, error) {
+func (s *Service) Draft(ctx context.Context, in domain.DraftInput) (*domain.Draft, string, error) {
 	if strings.TrimSpace(in.Topic) == "" {
-		return nil, apperr.ErrBadRequest
+		return nil, "", apperr.ErrBadRequest
 	}
 	if in.Level == "" {
 		in.Level = "A1"
@@ -93,20 +173,21 @@ func (s *Service) Draft(ctx context.Context, in domain.DraftInput) (*domain.Draf
 			"All story text must be in %q.",
 		in.TargetLang, in.Level, in.Topic, in.NativeLang, in.TargetLang)
 
-	raw, err := s.provider.Complete(ctx, systemPrompt, user)
+	cfg := s.aiConfig(ctx)
+	raw, name, err := s.complete(ctx, cfg, cfg.Writing, systemPrompt, user)
 	if err != nil {
-		return nil, err
+		return nil, name, err
 	}
 	d, err := parseDraft(raw)
 	if err != nil {
-		return nil, apperr.New("ai.bad_output", apperr.KindValidation)
+		return nil, name, apperr.New("ai.bad_output", apperr.KindValidation)
 	}
-	return d, nil
+	return d, name, nil
 }
 
 // DraftVocab asks the model for a batch of vocabulary items in the target
 // language with meanings in the native language.
-func (s *Service) DraftVocab(ctx context.Context, in domain.VocabInput) ([]domain.DraftVocab, error) {
+func (s *Service) DraftVocab(ctx context.Context, in domain.VocabInput) ([]domain.DraftVocab, string, error) {
 	if in.TargetLang == "" {
 		in.TargetLang = "en"
 	}
@@ -123,15 +204,16 @@ func (s *Service) DraftVocab(ctx context.Context, in domain.VocabInput) ([]domai
 			"Keep it simple and useful for a beginner.",
 		n, in.Level, in.TargetLang, in.Topic, in.TargetLang, in.NativeLang, in.TargetLang)
 
-	raw, err := s.provider.Complete(ctx, systemPromptVocab, user)
+	cfg := s.aiConfig(ctx)
+	raw, name, err := s.complete(ctx, cfg, cfg.Writing, systemPromptVocab, user)
 	if err != nil {
-		return nil, err
+		return nil, name, err
 	}
 	items, err := parseVocabArray(raw)
 	if err != nil {
-		return nil, apperr.New("ai.bad_output", apperr.KindValidation)
+		return nil, name, apperr.New("ai.bad_output", apperr.KindValidation)
 	}
-	return items, nil
+	return items, name, nil
 }
 
 func parseVocabArray(raw string) ([]domain.DraftVocab, error) {
@@ -178,19 +260,32 @@ func parseDraft(raw string) (*domain.Draft, error) {
 
 // --- Learner-facing AI (Phase 3) ---
 
-const systemPromptWriting = `You are a friendly writing coach for a language learner. ` +
-	`Assess and correct the learner's writing. ` +
-	`Respond with STRICT JSON only — no markdown, no commentary. ` +
-	`Schema: {"corrected":string,"cefr":string,"score":number,"summary":string,` +
-	`"issues":[{"original":string,"suggestion":string,"explanation":string}]}. ` +
-	`"score" is an integer 0-100. "cefr" is one of A1,A2,B1,B2,C1,C2. ` +
-	`Write "summary" and every "explanation" in the learner's native language. ` +
-	`Stay faithful to what the learner meant; do not invent new content.`
+// systemPromptWriting builds the writing-coach prompt. Explanations follow
+// the admin setting: target language only (default) or the native language.
+func systemPromptWriting(explanationLang string) string {
+	where := "Write \"summary\" and every \"explanation\" ONLY in the target language, " +
+		"in simple words suited to the learner's level. Never use the learner's native language."
+	if explanationLang == "native" {
+		where = "Write \"summary\" and every \"explanation\" in the learner's native language."
+	}
+	return `You are a friendly writing coach for a language learner. ` +
+		`Assess and correct the learner's writing. ` +
+		`Respond with STRICT JSON only — no markdown, no commentary. ` +
+		`Schema: {"corrected":string,"cefr":string,"score":number,"summary":string,` +
+		`"issues":[{"original":string,"suggestion":string,"explanation":string}]}. ` +
+		`"score" is an integer 0-100. "cefr" is one of A1,A2,B1,B2,C1,C2. ` +
+		where + ` Stay faithful to what the learner meant; do not invent new content.`
+}
 
 // WritingFeedback corrects a learner's text and estimates its CEFR level.
-func (s *Service) WritingFeedback(ctx context.Context, in domain.WritingInput) (*domain.WritingFeedback, error) {
+// Returns the feedback and the name of the provider that answered.
+func (s *Service) WritingFeedback(ctx context.Context, in domain.WritingInput) (*domain.WritingFeedback, string, error) {
 	if strings.TrimSpace(in.Text) == "" {
-		return nil, apperr.ErrBadRequest
+		return nil, "", apperr.ErrBadRequest
+	}
+	cfg := s.aiConfig(ctx)
+	if !cfg.Enabled {
+		return nil, "", ErrDisabled
 	}
 	if in.TargetLang == "" {
 		in.TargetLang = "en"
@@ -205,32 +300,42 @@ func (s *Service) WritingFeedback(ctx context.Context, in domain.WritingInput) (
 		"The learner studies %q at CEFR %s; their native language is %q. "+
 			"Correct and assess this text:\n%q",
 		in.TargetLang, in.Level, in.NativeLang, in.Text)
-	raw, err := s.provider.Complete(ctx, systemPromptWriting, user)
+	raw, name, err := s.complete(ctx, cfg, cfg.Writing, systemPromptWriting(cfg.ExplanationLang), user)
 	if err != nil {
-		return nil, err
+		return nil, name, err
 	}
 	fb, err := parseWriting(raw)
 	if err != nil {
-		return nil, apperr.New("ai.bad_output", apperr.KindValidation)
+		return nil, name, apperr.New("ai.bad_output", apperr.KindValidation)
 	}
-	return fb, nil
+	return fb, name, nil
 }
 
+// The conversation is ONLY in the target language: no translation, no
+// native-language words, ever. Corrections are brief and in the target
+// language too.
 const systemPromptChat = `You are a patient, friendly conversation tutor for a language learner. ` +
-	`Always reply in the TARGET language using only simple words and short sentences ` +
+	`Always reply ONLY in the TARGET language using simple words and short sentences ` +
 	`suited to the learner's CEFR level, and ask one short follow-up question. ` +
+	`Never use the learner's native language and never translate. ` +
+	`If the learner made a mistake, first give a very brief correction in the target ` +
+	`language (for example: Say: "I go to school."), then continue the conversation. ` +
 	`Respond with STRICT JSON only — no markdown, no commentary. ` +
-	`Schema: {"reply":string,"translation":string}. ` +
-	`"reply" is in the target language; "translation" is that reply in the native language.`
+	`Schema: {"reply":string}.`
 
-// Chat continues a level-limited conversation as a tutor.
-func (s *Service) Chat(ctx context.Context, in domain.ChatInput) (*domain.ChatReply, error) {
+// Chat continues a level-limited, target-language-only conversation as a
+// tutor. Returns the reply and the name of the provider that answered.
+func (s *Service) Chat(ctx context.Context, in domain.ChatInput) (*domain.ChatReply, string, error) {
 	sc := cleanScenario(in.Scenario)
 	if len(in.Messages) == 0 && sc == nil {
-		return nil, apperr.ErrBadRequest
+		return nil, "", apperr.ErrBadRequest
 	}
-	if len(in.Messages) > maxChatTurns {
-		in.Messages = in.Messages[len(in.Messages)-maxChatTurns:]
+	cfg := s.aiConfig(ctx)
+	if !cfg.Enabled {
+		return nil, "", ErrDisabled
+	}
+	if len(in.Messages) > cfg.MaxHistoryTurns {
+		in.Messages = in.Messages[len(in.Messages)-cfg.MaxHistoryTurns:]
 	}
 	if in.TargetLang == "" {
 		in.TargetLang = "en"
@@ -271,20 +376,17 @@ func (s *Service) Chat(ctx context.Context, in domain.ChatInput) (*domain.ChatRe
 			user += "Conversation so far:\n" + b.String()
 		}
 	}
-	raw, err := s.provider.Complete(ctx, systemPromptChat, user)
+	raw, name, err := s.complete(ctx, cfg, cfg.Chat, systemPromptChat, user)
 	if err != nil {
-		return nil, err
+		return nil, name, err
 	}
 	rep, err := parseChat(raw)
 	if err != nil {
-		return nil, apperr.New("ai.bad_output", apperr.KindValidation)
+		return nil, name, apperr.New("ai.bad_output", apperr.KindValidation)
 	}
-	return rep, nil
+	rep.Translation = "" // target-language only: never surface a translation
+	return rep, name, nil
 }
-
-// maxChatTurns keeps the prompt bounded on long conversations; the tutor only
-// needs the recent turns to stay coherent.
-const maxChatTurns = 24
 
 // cleanScenario trims a roleplay scenario and caps its fields (they come from
 // lesson content, but still reach the model verbatim). Nil when it is empty.

@@ -4,6 +4,10 @@ package rest
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"net/http"
 	"strings"
 	"sync"
@@ -45,18 +49,105 @@ type accountEntry struct {
 type Authenticator struct {
 	parser   usecase.AccessTokenParser
 	accounts AccountChecker
+	// allowLegacyStreamToken permits raw access tokens in WS/SSE query
+	// strings. Production wiring leaves it false: only single-use tickets.
+	allowLegacyStreamToken bool
 
-	mu    sync.Mutex
-	cache map[string]accountEntry
-	now   func() time.Time
+	mu      sync.Mutex
+	cache   map[string]accountEntry
+	tickets map[string]streamTicket
+	now     func() time.Time
 }
 
+// streamTicket is a single-use, short-lived credential for WS/SSE handshakes
+// (browsers cannot set Authorization headers there). Only its hash is kept.
+type streamTicket struct {
+	principal authn.Principal
+	expiresAt time.Time
+}
+
+// StreamTicketTTL bounds ticket lifetime.
+const StreamTicketTTL = 60 * time.Second
+
 func NewAuthenticator(parser usecase.AccessTokenParser) *Authenticator {
-	return &Authenticator{parser: parser, cache: map[string]accountEntry{}, now: time.Now}
+	return &Authenticator{parser: parser, cache: map[string]accountEntry{}, tickets: map[string]streamTicket{}, now: time.Now}
 }
 
 // SetAccountChecker wires the account-state source (the auth service).
 func (a *Authenticator) SetAccountChecker(c AccountChecker) { a.accounts = c }
+
+// SetAllowLegacyStreamToken enables raw access tokens in stream query strings
+// (development only; production requires tickets).
+func (a *Authenticator) SetAllowLegacyStreamToken(allow bool) { a.allowLegacyStreamToken = allow }
+
+// IssueStreamTicket handles POST /auth/ws-ticket (behind Require): mints a
+// 60-second single-use ticket the client passes as ?ticket= to WS/SSE.
+func (a *Authenticator) IssueStreamTicket(w http.ResponseWriter, r *http.Request) {
+	p, ok := authn.FromContext(r.Context())
+	if !ok {
+		web.Error(w, r, domain.ErrUnauthenticated)
+		return
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		web.Error(w, r, domain.ErrUnauthenticated)
+		return
+	}
+	ticket := base64.RawURLEncoding.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(ticket))
+	now := a.now()
+	a.mu.Lock()
+	for k, tk := range a.tickets { // opportunistic cleanup
+		if now.After(tk.expiresAt) {
+			delete(a.tickets, k)
+		}
+	}
+	a.tickets[hex.EncodeToString(sum[:])] = streamTicket{principal: p, expiresAt: now.Add(StreamTicketTTL)}
+	a.mu.Unlock()
+	web.JSON(w, http.StatusOK, map[string]any{
+		"ticket":     ticket,
+		"expires_in": int(StreamTicketTTL.Seconds()),
+	})
+}
+
+// ParseStreamToken authenticates a WS/SSE handshake credential: a single-use
+// ticket (consumed here), or — only when legacy mode is enabled
+// (non-production) — a raw access token. Account state is re-checked either
+// way, so suspension/role changes apply immediately.
+func (a *Authenticator) ParseStreamToken(raw string) (authn.Principal, error) {
+	if raw == "" {
+		return authn.Principal{}, domain.ErrTokenInvalid
+	}
+	sum := sha256.Sum256([]byte(raw))
+	key := hex.EncodeToString(sum[:])
+	a.mu.Lock()
+	tk, ok := a.tickets[key]
+	if ok {
+		delete(a.tickets, key) // single use, even if expired
+	}
+	a.mu.Unlock()
+	if ok {
+		if a.now().After(tk.expiresAt) {
+			return authn.Principal{}, domain.ErrTokenInvalid
+		}
+		p := tk.principal
+		if a.accounts != nil {
+			active, roles, err := a.account(context.Background(), p.Subject)
+			if err != nil {
+				return authn.Principal{}, err
+			}
+			if !active {
+				return authn.Principal{}, domain.ErrTokenInvalid
+			}
+			p.Roles = roles
+		}
+		return p, nil
+	}
+	if a.allowLegacyStreamToken {
+		return a.principal(context.Background(), raw)
+	}
+	return authn.Principal{}, domain.ErrTokenInvalid
+}
 
 // Forget drops a cached account state, so a status or role change applies to
 // the user's very next request.

@@ -8,8 +8,17 @@ import (
 	"strings"
 
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
+	settingsdomain "github.com/leksuu/platform/internal/modules/settings/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
 )
+
+// SettingsProvider supplies the live admin-managed AI configuration.
+type SettingsProvider interface {
+	AISettings(ctx context.Context) (settingsdomain.AISettings, error)
+}
+
+// ScorerFactory builds a scorer from admin settings (stub / azure / http).
+type ScorerFactory func(cfg settingsdomain.AISettings) Scorer
 
 // Scorer assesses pronunciation. Name identifies the backend.
 type Scorer interface {
@@ -30,23 +39,46 @@ const goodReward = 3
 var ErrScoringUnavailable = apperr.New("pronunciation.unavailable", apperr.KindConflict)
 
 type Service struct {
-	scorer   Scorer
+	scorer   Scorer // env-configured fallback when no settings are wired
 	repo     domain.Repository
 	rewarder Rewarder
+	settings SettingsProvider
+	factory  ScorerFactory
 }
 
 func NewService(s Scorer, repo domain.Repository, rewarder Rewarder) *Service {
 	return &Service{scorer: s, repo: repo, rewarder: rewarder}
 }
 
-func (s *Service) ProviderName() string {
-	if s.scorer == nil {
+// SetSettingsProvider wires live admin settings (read on every request).
+func (s *Service) SetSettingsProvider(sp SettingsProvider) { s.settings = sp }
+
+// SetScorerFactory wires construction of scorers from admin settings.
+func (s *Service) SetScorerFactory(f ScorerFactory) { s.factory = f }
+
+// resolveScorer picks the scorer for one request: admin settings when
+// wired, otherwise the env-configured scorer.
+func (s *Service) resolveScorer(ctx context.Context) Scorer {
+	if s.settings != nil && s.factory != nil {
+		if cfg, err := s.settings.AISettings(ctx); err == nil {
+			cfg.Normalize()
+			return s.factory(cfg)
+		}
+	}
+	return s.scorer
+}
+
+func (s *Service) ProviderName(ctx context.Context) string {
+	sc := s.resolveScorer(ctx)
+	if sc == nil {
 		return ""
 	}
-	return s.scorer.Name()
+	return sc.Name()
 }
-func (s *Service) Available() bool {
-	return s.scorer != nil && s.scorer.Name() != "stub" && s.scorer.Name() != ""
+
+func (s *Service) Available(ctx context.Context) bool {
+	sc := s.resolveScorer(ctx)
+	return sc != nil && sc.Name() != "stub" && sc.Name() != ""
 }
 
 // Score assesses a recording and (when an item is given) persists the result,
@@ -59,13 +91,14 @@ func (s *Service) Score(ctx context.Context, userID, itemID string, line int, in
 	}
 	// A text-derived demo value is never a measurement of the user's voice.
 	// Preserve existing history, but do not add fake scores or grant rewards.
-	if !s.Available() {
+	scorer := s.resolveScorer(ctx)
+	if scorer == nil || scorer.Name() == "stub" || scorer.Name() == "" {
 		return nil, nil, ErrScoringUnavailable
 	}
 	if in.Lang == "" {
 		in.Lang = "en"
 	}
-	a, err := s.scorer.Score(ctx, in)
+	a, err := scorer.Score(ctx, in)
 	if err != nil {
 		return nil, nil, err
 	}

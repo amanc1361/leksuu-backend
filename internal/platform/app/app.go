@@ -83,9 +83,6 @@ func New(cfg config.Config) (*App, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	if cfg.IsProduction() && len(cfg.JWTSecret) < 32 {
-		log.Warn("config: JWT_SECRET is shorter than 32 characters; use a long random secret")
-	}
 
 	repos, cleanup, err := buildRepos(cfg)
 	if err != nil {
@@ -98,22 +95,39 @@ func New(cfg config.Config) (*App, error) {
 	}
 
 	// --- modules ---
+	// First-admin bootstrap is explicit opt-in (ADMIN_BOOTSTRAP=true) and only
+	// ever CREATES the first admin; registering/logging in with an admin email
+	// grants nothing. Development keeps the out-of-the-box admin for local use.
+	bootstrapAdmin := cfg.AdminBootstrap
+	bootstrapEmail := ""
+	if len(cfg.AdminEmails) > 0 {
+		bootstrapEmail = cfg.AdminEmails[0]
+	}
+	adminPassword := cfg.AdminPassword
+	if !cfg.IsProduction() {
+		bootstrapAdmin = true
+		if bootstrapEmail == "" {
+			bootstrapEmail = "admin@leksuu.app"
+		}
+		if adminPassword == "" {
+			adminPassword = config.DefaultAdminPassword
+		}
+	}
 	authModule := auth.New(auth.Deps{
-		Users:       repos.authUsers,
-		Tokens:      repos.authTokens,
-		JWTSecret:   []byte(cfg.JWTSecret),
-		AccessTTL:   cfg.AccessTTL,
-		RefreshTTL:  cfg.RefreshTTL,
-		Clock:       time.Now,
-		AdminEmails: cfg.AdminEmails,
+		Users:                  repos.authUsers,
+		Tokens:                 repos.authTokens,
+		JWTSecret:              []byte(cfg.JWTSecret),
+		AccessTTL:              cfg.AccessTTL,
+		RefreshTTL:             cfg.RefreshTTL,
+		Clock:                  time.Now,
+		BootstrapAdmin:         bootstrapAdmin,
+		BootstrapAdminEmail:    bootstrapEmail,
+		AllowLegacyStreamToken: !cfg.IsProduction(),
 	})
-	// Make the configured admin account(s) usable out of the box (memory + pg).
-	// Production never creates an admin with the published default password:
-	// set ADMIN_PASSWORD to bootstrap one (existing admins keep their role).
-	if cfg.IsProduction() && (cfg.AdminPassword == "" || cfg.AdminPassword == config.DefaultAdminPassword) {
-		log.Warn("auth: ADMIN_PASSWORD is unset or the default; admin bootstrap skipped")
-	} else {
-		authModule.BootstrapAdmins(context.Background(), cfg.AdminPassword)
+	if created, err := authModule.BootstrapFirstAdmin(context.Background(), adminPassword); err != nil {
+		log.Warn("auth: first-admin bootstrap failed", "err", err)
+	} else if created {
+		log.Info("auth: first admin account created", "email", bootstrapEmail)
 	}
 
 	notifModule := notification.New(notification.Deps{
@@ -147,6 +161,14 @@ func New(cfg config.Config) (*App, error) {
 		Guard:    authModule.LearnerGuard(),
 	})
 
+	settingsModule := settings.New(settings.Deps{
+		Repo:     repos.settings,
+		PlanRepo: repos.settingsPlans,
+		Guard:    authModule.Authenticator(),
+	})
+
+	// AI settings (providers, caps, voice) live in the admin settings record
+	// and are read live on every request; env config is only the fallback.
 	aiModule := ai.New(ai.Deps{
 		ProviderKind:    cfg.AIProvider,
 		BaseURL:         cfg.AIBaseURL,
@@ -154,12 +176,8 @@ func New(cfg config.Config) (*App, error) {
 		APIKey:          cfg.AIAPIKey,
 		DisableThinking: cfg.AIDisableThinking,
 		Guard:           authModule.LearnerGuard(),
-	})
-
-	settingsModule := settings.New(settings.Deps{
-		Repo:     repos.settings,
-		PlanRepo: repos.settingsPlans,
-		Guard:    authModule.Authenticator(),
+		Settings:        settingsModule.Service(),
+		Usage:           repos.aiUsage,
 	})
 
 	billingModule := billing.New(billing.Deps{
@@ -184,7 +202,8 @@ func New(cfg config.Config) (*App, error) {
 		},
 		Guard: authModule.Authenticator(),
 	})
-	// The AI coach is not free: it needs the learning subscription.
+	// The subscription decides the AI cap tier (free vs premium); the
+	// admin-configured per-user caps do the limiting.
 	aiModule.SetPremium(billingModule.Service())
 	billingModule.Service().SetSettings(billingSettings{settingsModule.Service()})
 	switch billingModule.Service().ProviderName() {
@@ -203,6 +222,8 @@ func New(cfg config.Config) (*App, error) {
 		Rewarder:     gamificationModule.Rewards(),
 		Premium:      billingModule.Service(),
 		Guard:        authModule.LearnerGuard(),
+		Settings:     settingsModule.Service(),
+		Quota:        aiModule.Service(),
 	})
 
 	var databaseBackups *backupusecase.Service
@@ -449,7 +470,7 @@ func New(cfg config.Config) (*App, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ok","env":"` + cfg.Env + `"}`))
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 	authModule.Mount(mux, apiPrefix)
 	courseModule.Mount(mux, apiPrefix)
@@ -488,7 +509,7 @@ func New(cfg config.Config) (*App, error) {
 	return &App{
 		courseDeletionCleanup: adminModule.StartCourseDeletionCleanup,
 		cfg:                   cfg,
-		server:                httpserver.New(":"+cfg.HTTPPort, web.CORS(cfg.CORSOrigins, mux)),
+		server:                httpserver.New(":"+cfg.HTTPPort, web.SecurityHeaders(cfg.IsProduction(), web.CORS(cfg.CORSOrigins, mux))),
 		cleanup:               cleanup,
 		log:                   log,
 		scheduler:             remindScheduler,

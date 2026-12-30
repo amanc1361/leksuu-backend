@@ -26,7 +26,7 @@ func (s invalidScorer) Score(context.Context, domain.ScoreInput) (*domain.Assess
 func TestUnavailableScoringDoesNotPersistOrReward(t *testing.T) {
 	repo, rewards := &fakeRepo{}, &countRewarder{}
 	svc := NewService(unavailableScorer{}, repo, rewards)
-	if svc.Available() {
+	if svc.Available(context.Background()) {
 		t.Fatal("stub must not advertise pronunciation assessment")
 	}
 	_, _, err := svc.Score(context.Background(), "u", "item", 2, domain.ScoreInput{Expected: "Say this", Audio: []byte{1}})

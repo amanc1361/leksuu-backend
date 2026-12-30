@@ -22,9 +22,9 @@ func TestOnboardingWriteFailureDoesNotCompleteAccount(t *testing.T) {
 	users := failingOnboardingRepo{repo.NewMemoryUserRepo()}
 	svc := usecase.NewService(users, repo.NewMemoryTokenRepo(),
 		security.NewPasswordHasher(), security.NewJWT([]byte("test"), 15*time.Minute, time.Now),
-		security.NewRefreshFactory(), time.Now, usecase.Config{RefreshTTL: 24 * time.Hour}, nil)
+		security.NewRefreshFactory(), time.Now, usecase.Config{RefreshTTL: 24 * time.Hour})
 	ctx := context.Background()
-	u, err := svc.Register(ctx, usecase.RegisterInput{Email: "failure@sample.com", Password: "pw", DisplayName: "Failure"})
+	u, err := svc.Register(ctx, usecase.RegisterInput{Email: "failure@sample.com", Password: "password123", DisplayName: "Failure"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,11 +41,11 @@ func TestOnboardingWriteFailureDoesNotCompleteAccount(t *testing.T) {
 func TestOnboardingIsAccountScopedAndRetrySafe(t *testing.T) {
 	svc := newService()
 	ctx := context.Background()
-	first, err := svc.Register(ctx, usecase.RegisterInput{Email: "a@sample.com", Password: "pw", DisplayName: "A"})
+	first, err := svc.Register(ctx, usecase.RegisterInput{Email: "a@sample.com", Password: "password123", DisplayName: "A"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := svc.Register(ctx, usecase.RegisterInput{Email: "b@sample.com", Password: "pw", DisplayName: "B"})
+	second, err := svc.Register(ctx, usecase.RegisterInput{Email: "b@sample.com", Password: "password123", DisplayName: "B"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestOnboardingIsAccountScopedAndRetrySafe(t *testing.T) {
 func TestOnboardingRejectsIncompleteSelections(t *testing.T) {
 	svc := newService()
 	ctx := context.Background()
-	u, err := svc.Register(ctx, usecase.RegisterInput{Email: "c@sample.com", Password: "pw", DisplayName: "C"})
+	u, err := svc.Register(ctx, usecase.RegisterInput{Email: "c@sample.com", Password: "password123", DisplayName: "C"})
 	if err != nil {
 		t.Fatal(err)
 	}

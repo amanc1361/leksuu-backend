@@ -136,6 +136,31 @@ func (r *MemoryTokenRepo) Revoke(_ context.Context, tid string) error {
 	return nil
 }
 
+func (r *MemoryUserRepo) HasAnyRole(_ context.Context, role string) (bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, roles := range r.roles {
+		for _, have := range roles {
+			if have == role {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (r *MemoryTokenRepo) RevokeAllForUser(_ context.Context, userID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	for _, t := range r.byID {
+		if t.UserID == userID && !t.IsRevoked() {
+			t.RevokedAt = &now
+		}
+	}
+	return nil
+}
+
 func (r *MemoryTokenRepo) RevokeFamily(_ context.Context, familyID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

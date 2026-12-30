@@ -63,7 +63,8 @@ services:
       DATABASE_BACKUP_TIMEOUT_MINUTES: "${DATABASE_BACKUP_TIMEOUT_MINUTES:-30}"
       JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET to a long random secret}"
       CORS_ORIGIN: "${CORS_ORIGIN:-http://localhost:3000,https://leksuu.ir,https://www.leksuu.ir}"
-      ADMIN_EMAILS: "${ADMIN_EMAILS:-admin@leksuu.app}"
+      ADMIN_EMAILS: "${ADMIN_EMAILS:-}"
+      ADMIN_BOOTSTRAP: "${ADMIN_BOOTSTRAP:-false}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       # Payments (ZarinPal). With PAYMENT_PROVIDER=zarinpal the API refuses to
       # start unless the three URLs are this site's public https addresses.

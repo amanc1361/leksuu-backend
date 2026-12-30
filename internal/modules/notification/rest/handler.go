@@ -19,10 +19,11 @@ type Guard interface {
 	Require(next http.Handler) http.Handler
 }
 
-// TokenParser validates a raw JWT (used for the SSE query-token, since the
-// browser EventSource API cannot send Authorization headers).
+// TokenParser validates a single-use stream ticket (SSE query string, since
+// EventSource cannot send Authorization headers; raw access tokens only in
+// non-production legacy mode).
 type TokenParser interface {
-	ParseToken(raw string) (authn.Principal, error)
+	ParseStreamToken(raw string) (authn.Principal, error)
 }
 
 type Handler struct {
@@ -41,7 +42,7 @@ func (h *Handler) Mount(mux *http.ServeMux, prefix string, guard Guard) {
 	mux.Handle("POST "+prefix+"/notifications/{id}/read", guard.Require(http.HandlerFunc(h.Read)))
 	mux.Handle("GET "+prefix+"/notifications/settings", guard.Require(http.HandlerFunc(h.GetSettings)))
 	mux.Handle("PUT "+prefix+"/notifications/settings", guard.Require(http.HandlerFunc(h.PutSettings)))
-	// SSE stream uses ?token= query auth (EventSource can't set headers).
+	// SSE stream uses ?ticket= single-use ticket auth (EventSource can't set headers).
 	mux.HandleFunc("GET "+prefix+"/notifications/stream", h.Stream)
 }
 
@@ -147,7 +148,11 @@ func (h *Handler) PutSettings(w http.ResponseWriter, r *http.Request) {
 
 // Stream is a Server-Sent Events endpoint pushing live notifications.
 func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
-	principal, err := h.tokens.ParseToken(r.URL.Query().Get("token"))
+	cred := r.URL.Query().Get("ticket")
+	if cred == "" {
+		cred = r.URL.Query().Get("token") // legacy; rejected in production
+	}
+	principal, err := h.tokens.ParseStreamToken(cred)
 	if err != nil {
 		web.Error(w, r, apperr.New("auth.unauthorized", apperr.KindUnauthorized))
 		return

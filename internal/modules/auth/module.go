@@ -18,21 +18,28 @@ import (
 
 // Deps are everything the module needs from the outside (repositories + config).
 type Deps struct {
-	Users       domain.UserRepository
-	Tokens      domain.TokenRepository
-	JWTSecret   []byte
-	AccessTTL   time.Duration
-	RefreshTTL  time.Duration
-	Clock       func() time.Time
-	AdminEmails []string
+	Users      domain.UserRepository
+	Tokens     domain.TokenRepository
+	JWTSecret  []byte
+	AccessTTL  time.Duration
+	RefreshTTL time.Duration
+	Clock      func() time.Time
+	// BootstrapAdminEmail, when set with BootstrapAdmin, creates the first
+	// admin account at startup (only if no admin exists yet).
+	BootstrapAdmin      bool
+	BootstrapAdminEmail string
+	// AllowLegacyStreamToken accepts access tokens in WS/SSE query strings
+	// (non-production only; production requires single-use tickets).
+	AllowLegacyStreamToken bool
 }
 
 // Module is the wired auth context.
 type Module struct {
-	handler     *rest.Handler
-	authn       *rest.Authenticator
-	svc         *usecase.Service
-	adminEmails []string
+	handler        *rest.Handler
+	authn          *rest.Authenticator
+	svc            *usecase.Service
+	bootstrapAdmin bool
+	bootstrapEmail string
 }
 
 // New builds the module graph from its dependencies.
@@ -45,12 +52,12 @@ func New(d Deps) *Module {
 		security.NewRefreshFactory(),
 		d.Clock,
 		usecase.Config{RefreshTTL: d.RefreshTTL},
-		d.AdminEmails,
 	)
 	authenticator := rest.NewAuthenticator(jwt)
 	authenticator.SetAccountChecker(svc)
+	authenticator.SetAllowLegacyStreamToken(d.AllowLegacyStreamToken)
 	svc.OnAccountChange(authenticator.Forget)
-	return &Module{handler: rest.NewHandler(svc), authn: authenticator, svc: svc, adminEmails: d.AdminEmails}
+	return &Module{handler: rest.NewHandler(svc), authn: authenticator, svc: svc, bootstrapAdmin: d.BootstrapAdmin, bootstrapEmail: d.BootstrapAdminEmail}
 }
 
 // Mount registers the module's routes under the API prefix.
@@ -64,12 +71,13 @@ func (m *Module) Authenticator() *rest.Authenticator { return m.authn }
 // Service exposes the usecase so other modules can resolve user display names.
 func (m *Module) Service() *usecase.Service { return m.svc }
 
-// BootstrapAdmins ensures every configured admin email has a usable admin
-// account (creating it with the default password if missing). Idempotent.
-func (m *Module) BootstrapAdmins(ctx context.Context, password string) {
-	for _, e := range m.adminEmails {
-		_ = m.svc.EnsureAdmin(ctx, e, password)
+// BootstrapFirstAdmin creates the first admin account when explicitly
+// enabled and no admin exists yet. It never promotes an existing account.
+func (m *Module) BootstrapFirstAdmin(ctx context.Context, password string) (bool, error) {
+	if !m.bootstrapAdmin || m.bootstrapEmail == "" {
+		return false, nil
 	}
+	return m.svc.BootstrapFirstAdmin(ctx, m.bootstrapEmail, password)
 }
 
 // LearnerGuard guards learning-only modules (learner accounts only).

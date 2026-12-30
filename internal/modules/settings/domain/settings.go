@@ -30,6 +30,9 @@ type Settings struct {
 	ClassMonthlyDays  int `json:"class_monthly_days"`
 	ClassYearlyToman  int `json:"class_yearly_toman"`
 	ClassYearlyDays   int `json:"class_yearly_days"`
+
+	// AI is the admin-managed AI-coach configuration (providers, caps, voice).
+	AI AISettings `json:"ai"`
 }
 
 // Defaults returns the seed settings (mirrors the previous hardcoded config).
@@ -48,6 +51,7 @@ func Defaults() Settings {
 		ClassMonthlyDays:        30,
 		ClassYearlyToman:        1290000,
 		ClassYearlyDays:         365,
+		AI:                      DefaultAISettings(),
 	}
 }
 
@@ -86,6 +90,7 @@ func (s *Settings) Normalize() {
 			*p = 0
 		}
 	}
+	s.AI.Normalize()
 }
 
 // Repository persists the single settings record.

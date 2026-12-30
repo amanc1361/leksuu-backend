@@ -44,8 +44,11 @@ type Config struct {
 	CORSOrigins        []string
 	AdminEmails        []string
 	AdminPassword      string
-	AccessTTL          time.Duration
-	RefreshTTL         time.Duration
+	// AdminBootstrap explicitly opts in to creating the FIRST admin account
+	// at startup (only when no admin exists; never promotes an account).
+	AdminBootstrap bool
+	AccessTTL      time.Duration
+	RefreshTTL     time.Duration
 
 	// Private database snapshots for administrator downloads.
 	DatabaseBackupURL     string
@@ -87,7 +90,7 @@ func env(key, def string) string {
 
 func Load() Config {
 	return Config{
-		Env:                    env("APP_ENV", "development"),
+		Env:                    env("APP_ENV", ""),
 		HTTPPort:               env("HTTP_PORT", "8080"),
 		DatabaseURL:            env("DATABASE_URL", "postgres://postgres@localhost:5432/leksuu?sslmode=disable"),
 		RedisURL:               env("REDIS_URL", "redis://localhost:6379/0"),
@@ -115,8 +118,9 @@ func Load() Config {
 		BillingSuccessURL:      env("BILLING_SUCCESS_URL", "http://localhost:3000/fa/billing/success"),
 		BillingFailURL:         env("BILLING_FAIL_URL", "http://localhost:3000/fa/billing/fail"),
 		CORSOrigins:            splitList(env("CORS_ORIGIN", "http://localhost:3000,https://leksuu.ir,https://www.leksuu.ir")),
-		AdminEmails:            splitList(env("ADMIN_EMAILS", "admin@leksuu.app")),
-		AdminPassword:          env("ADMIN_PASSWORD", DefaultAdminPassword),
+		AdminEmails:            splitList(env("ADMIN_EMAILS", "")),
+		AdminPassword:          env("ADMIN_PASSWORD", ""),
+		AdminBootstrap:         env("ADMIN_BOOTSTRAP", "") == "true",
 		AccessTTL:              15 * time.Minute,
 		RefreshTTL:             30 * 24 * time.Hour,
 		DatabaseBackupURL:      env("DATABASE_BACKUP_URL", ""),
@@ -156,8 +160,25 @@ func Load() Config {
 // creates an account with it (see app.New).
 const DefaultAdminPassword = "leksuu-admin"
 
-// IsProduction reports whether this process is the production deployment.
-func (c Config) IsProduction() bool { return strings.EqualFold(strings.TrimSpace(c.Env), "production") }
+// knownEnvs are the only APP_ENV values the process will start with. An
+// unset or typo'd APP_ENV refuses to start instead of silently falling back
+// to development defaults (placeholder JWT secret, stub payments, default
+// admin) on a real deployment.
+var knownEnvs = map[string]bool{
+	"development": true, "dev": true, "local": true, "test": true,
+	"staging": true, "production": true, "prod": true,
+}
+
+// IsProduction reports whether production guards apply. Fail-closed: every
+// environment that is not explicitly development/test/local counts as
+// production (staging included).
+func (c Config) IsProduction() bool {
+	switch strings.ToLower(strings.TrimSpace(c.Env)) {
+	case "development", "dev", "local", "test":
+		return false
+	}
+	return true
+}
 
 // placeholderSecrets are example values shipped in docs and compose files.
 var placeholderSecrets = map[string]bool{
@@ -169,6 +190,9 @@ var placeholderSecrets = map[string]bool{
 // development defaults are neutralized at wiring time instead (simulated
 // payments are disabled, the default admin password is never used).
 func (c Config) Validate() error {
+	if !knownEnvs[strings.ToLower(strings.TrimSpace(c.Env))] {
+		return fmt.Errorf("config: APP_ENV must be set explicitly to one of development|test|staging|production (got %q); refusing to guess", c.Env)
+	}
 	if c.DatabaseBackupDir != "" && c.MediaDir != "" {
 		backup, err := filepath.Abs(c.DatabaseBackupDir)
 		if err != nil {
@@ -210,8 +234,34 @@ func (c Config) Validate() error {
 			return errors.New("config: ZARINPAL_MERCHANT_ID is required when PAYMENT_PROVIDER=zarinpal")
 		}
 	}
-	if placeholderSecrets[strings.ToLower(strings.TrimSpace(c.JWTSecret))] {
-		return errors.New("config: JWT_SECRET is empty or a placeholder; set a long random secret for production")
+	if placeholderSecrets[strings.ToLower(strings.TrimSpace(c.JWTSecret))] || len(strings.TrimSpace(c.JWTSecret)) < 32 {
+		return errors.New("config: JWT_SECRET is empty, a placeholder, or shorter than 32 characters; set a long random secret for production")
+	}
+	// The payment stub approves purchases without charging. In production the
+	// operator must choose a real gateway or explicitly disable payments.
+	switch strings.ToLower(strings.TrimSpace(c.PaymentProvider)) {
+	case "zarinpal":
+		// Sandbox is for the explicit staging environment only.
+		if c.ZarinpalSandbox && strings.ToLower(strings.TrimSpace(c.Env)) != "staging" {
+			return errors.New("config: ZARINPAL_SANDBOX=true is only allowed with APP_ENV=staging (test gateway moves no money)")
+		}
+	case "disabled":
+		// Explicitly no payments: acceptable.
+	default:
+		return fmt.Errorf("config: PAYMENT_PROVIDER=%q is not allowed in production; set zarinpal or disabled", c.PaymentProvider)
+	}
+	for _, e := range c.AdminEmails {
+		if e == "admin@leksuu.app" {
+			return errors.New("config: ADMIN_EMAILS contains the published default admin@leksuu.app; use your own admin email")
+		}
+	}
+	if c.AdminBootstrap {
+		if len(c.AdminEmails) == 0 {
+			return errors.New("config: ADMIN_BOOTSTRAP=true requires ADMIN_EMAILS (the first admin's email)")
+		}
+		if c.AdminPassword == "" || c.AdminPassword == DefaultAdminPassword || len([]rune(c.AdminPassword)) < 12 {
+			return errors.New("config: ADMIN_BOOTSTRAP=true requires ADMIN_PASSWORD of at least 12 characters (not the published default)")
+		}
 	}
 	return nil
 }

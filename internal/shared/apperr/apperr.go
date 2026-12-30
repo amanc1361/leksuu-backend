@@ -14,6 +14,7 @@ const (
 	KindConflict
 	KindUnauthorized
 	KindForbidden
+	KindRateLimited
 )
 
 // Error carries a stable machine code (a message-catalog key) and a Kind.

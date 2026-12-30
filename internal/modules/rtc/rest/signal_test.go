@@ -13,7 +13,7 @@ import (
 
 type okParser struct{}
 
-func (okParser) ParseToken(string) (authn.Principal, error) {
+func (okParser) ParseStreamToken(string) (authn.Principal, error) {
 	return authn.Principal{Subject: "user-1"}, nil
 }
 

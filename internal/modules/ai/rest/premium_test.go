@@ -19,7 +19,7 @@ func (p *countingProvider) Name() string { return "counting" }
 
 func (p *countingProvider) Complete(_ context.Context, _, _ string) (string, error) {
 	p.calls++
-	return `{"reply":"Hallo!","translation":"Hello!"}`, nil
+	return `{"reply":"Hallo!"}`, nil
 }
 
 type premiumFor map[string]bool
@@ -31,9 +31,10 @@ func (p premiumFor) RequirePremium(_ context.Context, userID string) error {
 	return apperr.New("billing.premium_required", apperr.KindForbidden)
 }
 
-// The AI coach is not free: without the learning subscription the request is
-// refused before any model call is made.
-func TestCoachRequiresSubscription(t *testing.T) {
+// The coach is no longer hard-blocked for free users: the subscription only
+// picks the cap tier, so both free and premium callers reach the model
+// (per-user caps are enforced separately via the usage ledger).
+func TestCoachFreeTierNotHardBlocked(t *testing.T) {
 	prov := &countingProvider{}
 	h := NewHandler(usecase.NewService(prov))
 	h.SetPremium(premiumFor{"subscriber": true})
@@ -44,10 +45,13 @@ func TestCoachRequiresSubscription(t *testing.T) {
 		h.Chat(rec, req)
 		return rec.Code
 	}
-	if code := call("free-user"); code != http.StatusForbidden || prov.calls != 0 {
-		t.Fatalf("free user: code=%d model calls=%d (want 403, 0)", code, prov.calls)
+	if code := call("free-user"); code != http.StatusOK {
+		t.Fatalf("free user: code=%d (want 200, caps instead of hard block)", code)
 	}
-	if code := call("subscriber"); code == http.StatusForbidden || prov.calls == 0 {
-		t.Fatalf("subscriber: code=%d model calls=%d (want through)", code, prov.calls)
+	if code := call("subscriber"); code != http.StatusOK {
+		t.Fatalf("subscriber: code=%d (want 200)", code)
+	}
+	if prov.calls != 2 {
+		t.Fatalf("model calls=%d (want 2)", prov.calls)
 	}
 }

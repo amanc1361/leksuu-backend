@@ -57,13 +57,35 @@ func (s *Service) Get(ctx context.Context) (*domain.Settings, error) {
 	return s.repo.Get(ctx)
 }
 
-// Update validates and persists the settings.
+// Update validates and persists the settings. Stored AI secrets survive a
+// save that sends them back empty or masked, and a payload with no AI block
+// at all (older client) keeps the stored AI configuration.
 func (s *Service) Update(ctx context.Context, in domain.Settings) (*domain.Settings, error) {
+	if existing, err := s.repo.Get(ctx); err == nil && existing != nil {
+		if in.AI.IsZero() {
+			in.AI = existing.AI
+		} else {
+			in.AI.MergeSecrets(existing.AI)
+		}
+	}
 	in.Normalize()
 	if err := s.repo.Save(ctx, &in); err != nil {
 		return nil, err
 	}
 	return &in, nil
+}
+
+// AISettings returns the live AI-coach configuration (with real secrets;
+// only admin-facing responses are masked). The ai and pronunciation modules
+// read this on every request so admin changes apply without a redeploy.
+func (s *Service) AISettings(ctx context.Context) (domain.AISettings, error) {
+	cfg, err := s.repo.Get(ctx)
+	if err != nil {
+		return domain.DefaultAISettings(), err
+	}
+	ai := cfg.AI
+	ai.Normalize()
+	return ai, nil
 }
 
 // --- billing.SettingsProvider implementation ---

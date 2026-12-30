@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	airepo "github.com/leksuu/platform/internal/modules/ai/repo"
 	assignmentrepo "github.com/leksuu/platform/internal/modules/assignment/repo"
 	authrepo "github.com/leksuu/platform/internal/modules/auth/repo"
 	backupstore "github.com/leksuu/platform/internal/modules/backup/store"
@@ -55,5 +56,6 @@ func buildRepos(cfg config.Config) (repositories, func(), error) {
 		notification:  notificationrepo.NewPostgresNotificationRepo(pool),
 		settings:      settingsrepo.NewPostgresSettingsRepo(pool),
 		settingsPlans: settingsrepo.NewPostgresPlanRepo(pool),
+		aiUsage:       airepo.NewPostgresUsageRepo(pool),
 	}, pool.Close, nil
 }

@@ -20,9 +20,10 @@ type Guard interface {
 	Require(next http.Handler) http.Handler
 }
 
-// TokenParser validates a raw access token (from the WS query string).
+// TokenParser validates a single-use stream ticket (from the WS query
+// string; raw access tokens only in non-production legacy mode).
 type TokenParser interface {
-	ParseToken(raw string) (authn.Principal, error)
+	ParseStreamToken(raw string) (authn.Principal, error)
 }
 
 // Authorizer decides if a user may join a booking's signaling room, returning
@@ -66,13 +67,16 @@ func (h *Handler) ICE(w http.ResponseWriter, r *http.Request) {
 
 // Signal upgrades to WebSocket and joins the caller to the booking's room.
 func (h *Handler) Signal(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
+	token := r.URL.Query().Get("ticket")
+	if token == "" {
+		token = r.URL.Query().Get("token") // legacy; rejected in production
+	}
 	bookingID := r.URL.Query().Get("booking")
 	if token == "" || bookingID == "" {
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
-	principal, err := h.parser.ParseToken(token)
+	principal, err := h.parser.ParseStreamToken(token)
 	if err != nil {
 		web.Error(w, r, apperr.New("rtc.unauthorized", apperr.KindUnauthorized))
 		return

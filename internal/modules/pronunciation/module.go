@@ -10,16 +10,21 @@ import (
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
 	"github.com/leksuu/platform/internal/modules/pronunciation/rest"
 	"github.com/leksuu/platform/internal/modules/pronunciation/usecase"
+	settingsdomain "github.com/leksuu/platform/internal/modules/settings/domain"
 )
 
 type Deps struct {
-	ProviderKind string // "stub" | "http"
+	ProviderKind string // "stub" | "http" (env fallback; admin settings win live)
 	URL          string
 	APIKey       string
 	Repo         domain.Repository
 	Rewarder     usecase.Rewarder
 	Premium      rest.Premium
 	Guard        rest.Guard
+	// Settings supplies live admin AI configuration (optional).
+	Settings usecase.SettingsProvider
+	// Quota enforces/records per-user AI caps (optional; ai service).
+	Quota rest.Quota
 }
 
 type Module struct {
@@ -37,7 +42,22 @@ func New(d Deps) *Module {
 		s = stubScorer{}
 	}
 	svc := usecase.NewService(s, d.Repo, d.Rewarder)
-	return &Module{svc: svc, handler: rest.NewHandler(svc, d.Premium), guard: d.Guard}
+	// The scorer is rebuilt per request from admin settings, so switching
+	// stub/azure/http in the panel takes effect without a redeploy.
+	svc.SetScorerFactory(func(cfg settingsdomain.AISettings) usecase.Scorer {
+		switch cfg.Pron.Provider {
+		case "azure":
+			return azureScorer{key: cfg.Pron.AzureKey, region: cfg.Pron.AzureRegion, englishAccent: cfg.EnglishAccent, client: &http.Client{Timeout: 30 * time.Second}}
+		case "http":
+			return httpScorer{url: cfg.Pron.HTTPURL, apiKey: cfg.Pron.HTTPKey, client: &http.Client{Timeout: 30 * time.Second}}
+		default:
+			return stubScorer{}
+		}
+	})
+	if d.Settings != nil {
+		svc.SetSettingsProvider(d.Settings)
+	}
+	return &Module{svc: svc, handler: rest.NewHandler(svc, d.Premium, d.Quota), guard: d.Guard}
 }
 
 func (m *Module) Service() *usecase.Service { return m.svc }

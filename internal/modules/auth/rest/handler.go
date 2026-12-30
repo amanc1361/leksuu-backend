@@ -13,9 +13,14 @@ import (
 )
 
 // Handler adapts HTTP requests to the auth use case.
-type Handler struct{ svc *usecase.Service }
+type Handler struct {
+	svc    *usecase.Service
+	limits *authLimits
+}
 
-func NewHandler(svc *usecase.Service) *Handler { return &Handler{svc: svc} }
+func NewHandler(svc *usecase.Service) *Handler {
+	return &Handler{svc: svc, limits: newAuthLimits()}
+}
 
 func decode(r *http.Request, v any) bool {
 	return json.NewDecoder(r.Body).Decode(v) == nil
@@ -136,6 +141,21 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.svc.ChangePassword(r.Context(), principal.Subject, in.CurrentPassword, in.NewPassword); err != nil {
+		web.Error(w, r, err)
+		return
+	}
+	web.JSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// LogoutAll revokes every session of the caller (all devices). The current
+// access token stays valid until it expires (<=15 min); refresh is dead.
+func (h *Handler) LogoutAll(w http.ResponseWriter, r *http.Request) {
+	principal, ok := authn.FromContext(r.Context())
+	if !ok {
+		web.Error(w, r, domain.ErrUnauthenticated)
+		return
+	}
+	if err := h.svc.LogoutAll(r.Context(), principal.Subject); err != nil {
 		web.Error(w, r, err)
 		return
 	}

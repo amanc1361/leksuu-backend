@@ -4,8 +4,10 @@ package rest
 import (
 	"context"
 	"encoding/json"
-	"github.com/leksuu/platform/internal/shared/authn"
 	"net/http"
+	"strconv"
+
+	"github.com/leksuu/platform/internal/shared/authn"
 
 	"github.com/leksuu/platform/internal/modules/ai/domain"
 	"github.com/leksuu/platform/internal/modules/ai/usecase"
@@ -20,31 +22,45 @@ type Handler struct {
 
 func NewHandler(svc *usecase.Service) *Handler { return &Handler{svc: svc} }
 
-// Premium checks the learning subscription. The AI coach is not part of the
-// free tier: every message costs a model call.
+// Premium checks the learning subscription. It no longer hard-blocks the
+// coach: it only decides the caller's cap tier (free vs premium), and the
+// admin-configured per-user caps do the limiting.
 type Premium interface {
 	RequirePremium(ctx context.Context, userID string) error
 }
 
-// SetPremium enables the subscription check on the coach.
+// SetPremium enables tier detection for the coach caps.
 func (h *Handler) SetPremium(p Premium) { h.premium = p }
 
-// requirePremium writes the error and returns false when the caller has no
-// learning subscription.
-func (h *Handler) requirePremium(w http.ResponseWriter, r *http.Request) bool {
-	if h.premium == nil {
-		return true
-	}
+// caller returns the authenticated user id and cap tier
+// ("free" | "premium" | "pro"; admins get pro caps).
+func (h *Handler) caller(r *http.Request) (string, string, bool) {
 	p, ok := authn.FromContext(r.Context())
 	if !ok {
-		web.Error(w, r, apperr.ErrInternal)
-		return false
+		return "", "", false
 	}
-	if err := h.premium.RequirePremium(r.Context(), p.Subject); err != nil {
+	if p.HasRole(roleAdmin) {
+		return p.Subject, "pro", true
+	}
+	if h.premium == nil {
+		return p.Subject, "premium", true
+	}
+	if err := h.premium.RequirePremium(r.Context(), p.Subject); err == nil {
+		return p.Subject, "premium", true
+	}
+	return p.Subject, "free", true
+}
+
+// reserveQuota atomically checks caps and records the usage event before
+// the billable call; call release() if the provider call fails. Writes the
+// error and returns ok=false when the caller is at/over a cap.
+func (h *Handler) reserveQuota(w http.ResponseWriter, r *http.Request, userID, tier, feature string) (release func(), ok bool) {
+	release, err := h.svc.ReserveQuota(r.Context(), userID, tier, feature, "", 1)
+	if err != nil {
 		web.Error(w, r, err)
-		return false
+		return func() {}, false
 	}
-	return true
+	return release, true
 }
 
 type Guard interface {
@@ -61,6 +77,8 @@ func (h *Handler) Mount(mux *http.ServeMux, prefix string, guard Guard) {
 	// Learner-facing AI coach (Phase 3): writing correction + level-limited chat.
 	mux.Handle("POST "+prefix+"/ai/writing", guard.Require(http.HandlerFunc(h.Writing)))
 	mux.Handle("POST "+prefix+"/ai/chat", guard.Require(http.HandlerFunc(h.Chat)))
+	mux.Handle("GET "+prefix+"/ai/voice/config", guard.Require(http.HandlerFunc(h.VoiceConfig)))
+	mux.Handle("GET "+prefix+"/admin/ai/usage", guard.RequireRole(roleAdmin, http.HandlerFunc(h.AdminUsage)))
 }
 
 func (h *Handler) Draft(w http.ResponseWriter, r *http.Request) {
@@ -74,14 +92,14 @@ func (h *Handler) Draft(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
-	d, err := h.svc.Draft(r.Context(), domain.DraftInput{
+	d, provider, err := h.svc.Draft(r.Context(), domain.DraftInput{
 		Topic: in.Topic, Level: in.Level, TargetLang: in.TargetLang, NativeLang: in.NativeLang,
 	})
 	if err != nil {
 		web.Error(w, r, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, map[string]any{"draft": d, "provider": h.svc.ProviderName()})
+	web.JSON(w, http.StatusOK, map[string]any{"draft": d, "provider": provider})
 }
 
 func (h *Handler) Vocab(w http.ResponseWriter, r *http.Request) {
@@ -96,14 +114,14 @@ func (h *Handler) Vocab(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
-	items, err := h.svc.DraftVocab(r.Context(), domain.VocabInput{
+	items, provider, err := h.svc.DraftVocab(r.Context(), domain.VocabInput{
 		TargetLang: in.TargetLang, NativeLang: in.NativeLang, Level: in.Level, Topic: in.Topic, Count: in.Count,
 	})
 	if err != nil {
 		web.Error(w, r, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, map[string]any{"items": items, "provider": h.svc.ProviderName()})
+	web.JSON(w, http.StatusOK, map[string]any{"items": items, "provider": provider})
 }
 
 func (h *Handler) Translate(w http.ResponseWriter, r *http.Request) {
@@ -116,16 +134,22 @@ func (h *Handler) Translate(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
-	out, err := h.svc.Translate(r.Context(), domain.TranslateInput{Text: in.Text, FromLang: in.FromLang, ToLang: in.ToLang})
+	out, provider, err := h.svc.Translate(r.Context(), domain.TranslateInput{Text: in.Text, FromLang: in.FromLang, ToLang: in.ToLang})
 	if err != nil {
 		web.Error(w, r, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, map[string]any{"translation": out, "provider": h.svc.ProviderName()})
+	web.JSON(w, http.StatusOK, map[string]any{"translation": out, "provider": provider})
 }
 
 func (h *Handler) Writing(w http.ResponseWriter, r *http.Request) {
-	if !h.requirePremium(w, r) {
+	userID, tier, ok := h.caller(r)
+	if !ok {
+		web.Error(w, r, apperr.ErrInternal)
+		return
+	}
+	release, ok := h.reserveQuota(w, r, userID, tier, domain.FeatureWriting)
+	if !ok {
 		return
 	}
 	var in struct {
@@ -135,21 +159,29 @@ func (h *Handler) Writing(w http.ResponseWriter, r *http.Request) {
 		Level      string `json:"level"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
+		release()
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
-	fb, err := h.svc.WritingFeedback(r.Context(), domain.WritingInput{
+	fb, provider, err := h.svc.WritingFeedback(r.Context(), domain.WritingInput{
 		Text: in.Text, TargetLang: in.TargetLang, NativeLang: in.NativeLang, Level: in.Level,
 	})
 	if err != nil {
+		release()
 		web.Error(w, r, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, map[string]any{"feedback": fb, "provider": h.svc.ProviderName()})
+	web.JSON(w, http.StatusOK, map[string]any{"feedback": fb, "provider": provider})
 }
 
 func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
-	if !h.requirePremium(w, r) {
+	userID, tier, ok := h.caller(r)
+	if !ok {
+		web.Error(w, r, apperr.ErrInternal)
+		return
+	}
+	release, ok := h.reserveQuota(w, r, userID, tier, domain.FeatureChat)
+	if !ok {
 		return
 	}
 	var in struct {
@@ -160,15 +192,43 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 		Scenario   *domain.ChatScenario `json:"scenario"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
+		release()
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
-	rep, err := h.svc.Chat(r.Context(), domain.ChatInput{
+	rep, provider, err := h.svc.Chat(r.Context(), domain.ChatInput{
 		Messages: in.Messages, TargetLang: in.TargetLang, NativeLang: in.NativeLang, Level: in.Level, Scenario: in.Scenario,
 	})
+	if err != nil {
+		release()
+		web.Error(w, r, err)
+		return
+	}
+	web.JSON(w, http.StatusOK, map[string]any{"reply": rep, "provider": provider})
+}
+
+// VoiceConfig returns live voice settings and remaining monthly minutes.
+// (The live voice relay itself is not implemented yet.)
+func (h *Handler) VoiceConfig(w http.ResponseWriter, r *http.Request) {
+	userID, tier, ok := h.caller(r)
+	if !ok {
+		web.Error(w, r, apperr.ErrInternal)
+		return
+	}
+	web.JSON(w, http.StatusOK, h.svc.VoiceConfig(r.Context(), userID, tier))
+}
+
+// AdminUsage returns usage totals per feature over the last N days
+// (default 30) for the admin panel.
+func (h *Handler) AdminUsage(w http.ResponseWriter, r *http.Request) {
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days <= 0 {
+		days = 30
+	}
+	totals, err := h.svc.UsageByFeature(r.Context(), days)
 	if err != nil {
 		web.Error(w, r, err)
 		return
 	}
-	web.JSON(w, http.StatusOK, map[string]any{"reply": rep, "provider": h.svc.ProviderName()})
+	web.JSON(w, http.StatusOK, map[string]any{"days": days, "features": totals})
 }
