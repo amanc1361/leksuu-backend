@@ -113,3 +113,42 @@ func TestAISettingsSecretMaskingAndMerge(t *testing.T) {
 		t.Fatalf("zero AI payload must keep stored AI config: %+v", ai)
 	}
 }
+
+func TestAISettingsPronLLMProviders(t *testing.T) {
+	for _, provider := range []string{"gemini", "openai"} {
+		ai := domain.DefaultAISettings()
+		ai.Pron = domain.AIPronConfig{Provider: provider, BaseURL: " https://example.test/v1 ", Model: " m ", APIKey: "secret-pron"}
+		ai.Normalize()
+		if ai.Pron.Provider != provider || ai.Pron.BaseURL != "https://example.test/v1" || ai.Pron.Model != "m" {
+			t.Fatalf("pron %s normalize failed: %+v", provider, ai.Pron)
+		}
+	}
+	ai := domain.DefaultAISettings()
+	ai.Pron.Provider = "claude"
+	ai.Normalize()
+	if ai.Pron.Provider != "stub" {
+		t.Fatalf("unknown pron provider must fall back to stub, got %q", ai.Pron.Provider)
+	}
+
+	// The pron LLM key is masked for admins and preserved on save.
+	svc := NewService(repo.NewMemorySettingsRepo())
+	ctx := context.Background()
+	in := domain.Defaults()
+	in.AI.Pron = domain.AIPronConfig{Provider: "gemini", APIKey: "secret-pron"}
+	if _, err := svc.Update(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := svc.Get(ctx)
+	if masked := stored.Masked(); masked.AI.Pron.APIKey != domain.SecretMask {
+		t.Fatalf("pron api key not masked: %q", masked.AI.Pron.APIKey)
+	}
+	// Saving the masked form back must not wipe the stored key.
+	again := stored.Masked()
+	if _, err := svc.Update(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := svc.AISettings(ctx)
+	if got.Pron.APIKey != "secret-pron" || got.Pron.Provider != "gemini" {
+		t.Fatalf("pron secret lost on masked save: %+v", got.Pron)
+	}
+}

@@ -43,13 +43,15 @@ func New(d Deps) *Module {
 	}
 	svc := usecase.NewService(s, d.Repo, d.Rewarder)
 	// The scorer is rebuilt per request from admin settings, so switching
-	// stub/azure/http in the panel takes effect without a redeploy.
+	// stub/azure/http/gemini/openai in the panel takes effect without a redeploy.
 	svc.SetScorerFactory(func(cfg settingsdomain.AISettings) usecase.Scorer {
 		switch cfg.Pron.Provider {
 		case "azure":
 			return azureScorer{key: cfg.Pron.AzureKey, region: cfg.Pron.AzureRegion, englishAccent: cfg.EnglishAccent, client: &http.Client{Timeout: 30 * time.Second}}
 		case "http":
 			return httpScorer{url: cfg.Pron.HTTPURL, apiKey: cfg.Pron.HTTPKey, client: &http.Client{Timeout: 30 * time.Second}}
+		case "gemini", "openai":
+			return newLLMScorer(cfg.Pron.Provider, cfg.Pron.BaseURL, cfg.Pron.Model, cfg.Pron.APIKey, &http.Client{Timeout: 60 * time.Second})
 		default:
 			return stubScorer{}
 		}

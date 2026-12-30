@@ -15,13 +15,19 @@ type AIProviderConfig struct {
 	APIKey   string `json:"api_key"`
 }
 
-// AIPronConfig selects the pronunciation scorer: "stub" | "azure" | "http".
+// AIPronConfig selects the pronunciation scorer:
+// "stub" | "azure" | "http" | "gemini" | "openai". The gemini/openai scorers
+// are LLM audio models reached through an OpenAI-compatible chat endpoint;
+// BaseURL/Model may stay empty to use the provider defaults.
 type AIPronConfig struct {
 	Provider    string `json:"provider"`
 	AzureKey    string `json:"azure_key"`
 	AzureRegion string `json:"azure_region"`
 	HTTPURL     string `json:"http_url"`
 	HTTPKey     string `json:"http_key"`
+	BaseURL     string `json:"base_url"`
+	Model       string `json:"model"`
+	APIKey      string `json:"api_key"`
 }
 
 // AIVoiceConfig configures live voice conversation (relay not yet built;
@@ -128,11 +134,15 @@ func (a *AISettings) Normalize() {
 		p.Model = strings.TrimSpace(p.Model)
 	}
 	a.Pron.Provider = strings.TrimSpace(a.Pron.Provider)
-	if a.Pron.Provider != "stub" && a.Pron.Provider != "azure" && a.Pron.Provider != "http" {
+	switch a.Pron.Provider {
+	case "stub", "azure", "http", "gemini", "openai":
+	default:
 		a.Pron.Provider = "stub"
 	}
 	a.Pron.AzureRegion = strings.TrimSpace(a.Pron.AzureRegion)
 	a.Pron.HTTPURL = strings.TrimSpace(a.Pron.HTTPURL)
+	a.Pron.BaseURL = strings.TrimSpace(a.Pron.BaseURL)
+	a.Pron.Model = strings.TrimSpace(a.Pron.Model)
 	if a.Voice.Provider != "gemini" && a.Voice.Provider != "openai" {
 		a.Voice.Provider = d.Voice.Provider
 	}
@@ -187,6 +197,7 @@ func (s Settings) Masked() Settings {
 	s.AI.Fallback.APIKey = mask(s.AI.Fallback.APIKey)
 	s.AI.Pron.AzureKey = mask(s.AI.Pron.AzureKey)
 	s.AI.Pron.HTTPKey = mask(s.AI.Pron.HTTPKey)
+	s.AI.Pron.APIKey = mask(s.AI.Pron.APIKey)
 	return s
 }
 
@@ -205,4 +216,5 @@ func (a *AISettings) MergeSecrets(stored AISettings) {
 	a.Fallback.APIKey = keep(a.Fallback.APIKey, stored.Fallback.APIKey)
 	a.Pron.AzureKey = keep(a.Pron.AzureKey, stored.Pron.AzureKey)
 	a.Pron.HTTPKey = keep(a.Pron.HTTPKey, stored.Pron.HTTPKey)
+	a.Pron.APIKey = keep(a.Pron.APIKey, stored.Pron.APIKey)
 }

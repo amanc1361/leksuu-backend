@@ -17,7 +17,8 @@ type SettingsProvider interface {
 	AISettings(ctx context.Context) (settingsdomain.AISettings, error)
 }
 
-// ScorerFactory builds a scorer from admin settings (stub / azure / http).
+// ScorerFactory builds a scorer from admin settings
+// (stub / azure / http / gemini / openai).
 type ScorerFactory func(cfg settingsdomain.AISettings) Scorer
 
 // Scorer assesses pronunciation. Name identifies the backend.
@@ -76,9 +77,21 @@ func (s *Service) ProviderName(ctx context.Context) string {
 	return sc.Name()
 }
 
+// scorerAvailable reports whether a scorer can actually run: not the stub,
+// and — for scorers that know their own configuration state (e.g. an LLM
+// scorer without an API key) — configured.
+func scorerAvailable(sc Scorer) bool {
+	if sc == nil || sc.Name() == "stub" || sc.Name() == "" {
+		return false
+	}
+	if a, ok := sc.(interface{ Available() bool }); ok {
+		return a.Available()
+	}
+	return true
+}
+
 func (s *Service) Available(ctx context.Context) bool {
-	sc := s.resolveScorer(ctx)
-	return sc != nil && sc.Name() != "stub" && sc.Name() != ""
+	return scorerAvailable(s.resolveScorer(ctx))
 }
 
 // Score assesses a recording and (when an item is given) persists the result,
@@ -92,7 +105,7 @@ func (s *Service) Score(ctx context.Context, userID, itemID string, line int, in
 	// A text-derived demo value is never a measurement of the user's voice.
 	// Preserve existing history, but do not add fake scores or grant rewards.
 	scorer := s.resolveScorer(ctx)
-	if scorer == nil || scorer.Name() == "stub" || scorer.Name() == "" {
+	if !scorerAvailable(scorer) {
 		return nil, nil, ErrScoringUnavailable
 	}
 	if in.Lang == "" {
