@@ -12,6 +12,7 @@ import (
 	"github.com/leksuu/platform/internal/modules/ai/rest"
 	"github.com/leksuu/platform/internal/modules/ai/usecase"
 	settingsdomain "github.com/leksuu/platform/internal/modules/settings/domain"
+	"github.com/leksuu/platform/internal/shared/aiproxy"
 )
 
 type Deps struct {
@@ -44,9 +45,9 @@ func New(d Deps) *Module {
 	svc := usecase.NewService(p)
 	// Providers are rebuilt per request from admin settings, so switching
 	// model/provider in the panel takes effect without a redeploy.
-	svc.SetProviderFactory(func(cfg settingsdomain.AIProviderConfig, temperature float64) usecase.Provider {
+	svc.SetProviderFactory(func(cfg settingsdomain.AIProviderConfig, temperature float64, proxyURL string) usecase.Provider {
 		if cfg.Provider == "openai_compatible" {
-			return openAIProvider{baseURL: cfg.BaseURL, model: cfg.Model, apiKey: cfg.APIKey, temperature: temperature, noThink: d.DisableThinking, client: &http.Client{Timeout: 120 * time.Second}}
+			return openAIProvider{baseURL: cfg.BaseURL, model: cfg.Model, apiKey: cfg.APIKey, temperature: temperature, noThink: d.DisableThinking, client: aiproxy.Client(120*time.Second, proxyURL)}
 		}
 		return stubProvider{}
 	})

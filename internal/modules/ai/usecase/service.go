@@ -32,7 +32,8 @@ type SettingsProvider interface {
 
 // ProviderFactory builds a completion provider from admin settings. The ai
 // module facade supplies it (stub / OpenAI-compatible adapters live there).
-type ProviderFactory func(cfg settingsdomain.AIProviderConfig, temperature float64) Provider
+// proxyURL is the admin egress proxy for provider calls ("" = direct).
+type ProviderFactory func(cfg settingsdomain.AIProviderConfig, temperature float64, proxyURL string) Provider
 
 var (
 	// ErrDisabled is returned when the admin has switched the AI coach off.
@@ -80,25 +81,25 @@ func (s *Service) aiConfig(ctx context.Context) settingsdomain.AISettings {
 
 // buildProvider constructs the provider for one feature config; without a
 // factory (tests, env-only wiring) the env provider serves everything.
-func (s *Service) buildProvider(cfg settingsdomain.AIProviderConfig, temperature float64) Provider {
+func (s *Service) buildProvider(cfg settingsdomain.AIProviderConfig, temperature float64, proxyURL string) Provider {
 	if s.factory == nil {
 		return s.provider
 	}
-	return s.factory(cfg, temperature)
+	return s.factory(cfg, temperature, proxyURL)
 }
 
 // complete runs one completion on the feature provider, retrying once on the
 // configured fallback when it differs and the primary fails. Returns the raw
 // output and the name of the provider that actually answered.
 func (s *Service) complete(ctx context.Context, cfg settingsdomain.AISettings, featureName string, feature settingsdomain.AIProviderConfig, system, user string) (string, string, error) {
-	primary := s.buildProvider(feature, cfg.Temperature)
+	primary := s.buildProvider(feature, cfg.Temperature, cfg.ProxyURL)
 	raw, err := primary.Complete(ctx, system, user)
 	if err == nil {
 		return raw, primary.Name(), nil
 	}
 	providererr.Log(ctx, featureName, feature.Provider, feature.Model, err)
 	if cfg.Fallback != feature {
-		fb := s.buildProvider(cfg.Fallback, cfg.Temperature)
+		fb := s.buildProvider(cfg.Fallback, cfg.Temperature, cfg.ProxyURL)
 		if fb.Name() != primary.Name() {
 			raw2, err2 := fb.Complete(ctx, system, user)
 			if err2 == nil {

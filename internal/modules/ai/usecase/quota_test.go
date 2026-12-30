@@ -105,7 +105,7 @@ func TestChatFallsBackToFallbackProvider(t *testing.T) {
 	cfg.Fallback = settingsdomain.AIProviderConfig{Provider: "openai_compatible", BaseURL: "https://b.test", Model: "backup"}
 	svc := NewService(fakeProvider{out: `{"reply":"hi"}`})
 	svc.SetSettingsProvider(staticSettings{cfg})
-	svc.SetProviderFactory(func(c settingsdomain.AIProviderConfig, _ float64) Provider {
+	svc.SetProviderFactory(func(c settingsdomain.AIProviderConfig, _ float64, _ string) Provider {
 		if c.Model == "primary" {
 			return failingProvider{name: "openai:primary"}
 		}

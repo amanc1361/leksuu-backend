@@ -44,7 +44,7 @@ func TestTestProviderSurfaces401(t *testing.T) {
 	}
 	svc := NewService(fakeProvider{out: "OK"})
 	svc.SetSettingsProvider(probeSettings{cfg})
-	svc.SetProviderFactory(func(settingsdomain.AIProviderConfig, float64) Provider {
+	svc.SetProviderFactory(func(settingsdomain.AIProviderConfig, float64, string) Provider {
 		return probeFailingProvider{err: providererr.HTTP(401, []byte(`{"error":{"message":"Incorrect API key provided"}}`), "secret-key")}
 	})
 	res, err := svc.TestProvider(context.Background(), "chat")

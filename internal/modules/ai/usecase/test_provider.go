@@ -60,7 +60,7 @@ func (s *Service) TestProvider(ctx context.Context, feature string) (TestResult,
 			res.Provider = "stub"
 			return finish(errStubConfigured(feature)), nil
 		}
-		p := s.buildProvider(pcfg, 0)
+		p := s.buildProvider(pcfg, 0, cfg.ProxyURL)
 		if i := strings.Index(p.Name(), ":"); i >= 0 && res.Model == "" {
 			res.Model = p.Name()[i+1:]
 		}

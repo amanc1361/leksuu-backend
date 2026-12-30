@@ -82,9 +82,16 @@ type AISettings struct {
 	Fallback        AIProviderConfig `json:"fallback"`
 	Pron            AIPronConfig     `json:"pron"`
 	Voice           AIVoiceConfig    `json:"voice"`
-	Caps            AICapsByTier     `json:"caps"`
-	Temperature     float64          `json:"temperature"`
-	MaxHistoryTurns int              `json:"max_history_turns"`
+	// ProxyURL routes every outbound AI provider call (chat, writing,
+	// fallback, pronunciation) through an egress proxy:
+	// http://, https:// or socks5://, optionally with user:pass. Empty =
+	// direct. Needed when the server's country is unsupported by the
+	// provider (403 unsupported_country_region_territory). Treated as a
+	// secret because it may carry credentials.
+	ProxyURL        string       `json:"proxy_url"`
+	Caps            AICapsByTier `json:"caps"`
+	Temperature     float64      `json:"temperature"`
+	MaxHistoryTurns int          `json:"max_history_turns"`
 }
 
 // DefaultAISettings returns the seed AI configuration: stub providers,
@@ -139,6 +146,7 @@ func (a *AISettings) Normalize() {
 	default:
 		a.Pron.Provider = "stub"
 	}
+	a.ProxyURL = strings.TrimSpace(a.ProxyURL)
 	a.Pron.AzureRegion = strings.TrimSpace(a.Pron.AzureRegion)
 	a.Pron.HTTPURL = strings.TrimSpace(a.Pron.HTTPURL)
 	a.Pron.BaseURL = strings.TrimSpace(a.Pron.BaseURL)
@@ -198,6 +206,7 @@ func (s Settings) Masked() Settings {
 	s.AI.Pron.AzureKey = mask(s.AI.Pron.AzureKey)
 	s.AI.Pron.HTTPKey = mask(s.AI.Pron.HTTPKey)
 	s.AI.Pron.APIKey = mask(s.AI.Pron.APIKey)
+	s.AI.ProxyURL = mask(s.AI.ProxyURL)
 	return s
 }
 
@@ -217,4 +226,5 @@ func (a *AISettings) MergeSecrets(stored AISettings) {
 	a.Pron.AzureKey = keep(a.Pron.AzureKey, stored.Pron.AzureKey)
 	a.Pron.HTTPKey = keep(a.Pron.HTTPKey, stored.Pron.HTTPKey)
 	a.Pron.APIKey = keep(a.Pron.APIKey, stored.Pron.APIKey)
+	a.ProxyURL = keep(a.ProxyURL, stored.ProxyURL)
 }

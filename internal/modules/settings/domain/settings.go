@@ -129,4 +129,5 @@ const (
 var (
 	ErrInvalidProduct = apperr.New("settings.invalid_product", apperr.KindValidation)
 	ErrInvalidPlan    = apperr.New("settings.invalid_plan", apperr.KindValidation)
+	ErrInvalidProxy   = apperr.New("settings.invalid_proxy_url", apperr.KindValidation)
 )

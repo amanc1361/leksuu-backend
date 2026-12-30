@@ -11,6 +11,7 @@ import (
 	"github.com/leksuu/platform/internal/modules/pronunciation/rest"
 	"github.com/leksuu/platform/internal/modules/pronunciation/usecase"
 	settingsdomain "github.com/leksuu/platform/internal/modules/settings/domain"
+	"github.com/leksuu/platform/internal/shared/aiproxy"
 )
 
 type Deps struct {
@@ -47,11 +48,11 @@ func New(d Deps) *Module {
 	svc.SetScorerFactory(func(cfg settingsdomain.AISettings) usecase.Scorer {
 		switch cfg.Pron.Provider {
 		case "azure":
-			return azureScorer{key: cfg.Pron.AzureKey, region: cfg.Pron.AzureRegion, englishAccent: cfg.EnglishAccent, client: &http.Client{Timeout: 30 * time.Second}}
+			return azureScorer{key: cfg.Pron.AzureKey, region: cfg.Pron.AzureRegion, englishAccent: cfg.EnglishAccent, client: aiproxy.Client(30*time.Second, cfg.ProxyURL)}
 		case "http":
-			return httpScorer{url: cfg.Pron.HTTPURL, apiKey: cfg.Pron.HTTPKey, client: &http.Client{Timeout: 30 * time.Second}}
+			return httpScorer{url: cfg.Pron.HTTPURL, apiKey: cfg.Pron.HTTPKey, client: aiproxy.Client(30*time.Second, cfg.ProxyURL)}
 		case "gemini", "openai":
-			return newLLMScorer(cfg.Pron.Provider, cfg.Pron.BaseURL, cfg.Pron.Model, cfg.Pron.APIKey, &http.Client{Timeout: 60 * time.Second})
+			return newLLMScorer(cfg.Pron.Provider, cfg.Pron.BaseURL, cfg.Pron.Model, cfg.Pron.APIKey, aiproxy.Client(60*time.Second, cfg.ProxyURL))
 		default:
 			return stubScorer{}
 		}

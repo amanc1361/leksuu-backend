@@ -152,3 +152,54 @@ func TestAISettingsPronLLMProviders(t *testing.T) {
 		t.Fatalf("pron secret lost on masked save: %+v", got.Pron)
 	}
 }
+
+func TestAISettingsProxyURLSecretAndValidation(t *testing.T) {
+	svc := NewService(repo.NewMemorySettingsRepo())
+	ctx := context.Background()
+
+	in := domain.Defaults()
+	in.AI.ProxyURL = "socks5://alice:s3cret@proxy.example.com:1080"
+	if _, err := svc.Update(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := svc.Get(ctx)
+	if stored.Masked().AI.ProxyURL != domain.SecretMask {
+		t.Fatalf("proxy_url not masked: %q", stored.Masked().AI.ProxyURL)
+	}
+	ai, _ := svc.AISettings(ctx)
+	if ai.ProxyURL != "socks5://alice:s3cret@proxy.example.com:1080" {
+		t.Fatalf("internal proxy_url lost: %q", ai.ProxyURL)
+	}
+
+	// Masked/empty saves keep the stored proxy; a new value replaces it.
+	form := stored.Masked()
+	if _, err := svc.Update(ctx, form); err != nil {
+		t.Fatal(err)
+	}
+	form.AI.ProxyURL = ""
+	if _, err := svc.Update(ctx, form); err != nil {
+		t.Fatal(err)
+	}
+	ai, _ = svc.AISettings(ctx)
+	if ai.ProxyURL != "socks5://alice:s3cret@proxy.example.com:1080" {
+		t.Fatalf("masked/empty save wiped proxy_url: %q", ai.ProxyURL)
+	}
+	form.AI.ProxyURL = "http://proxy2.example.com:8080"
+	if _, err := svc.Update(ctx, form); err != nil {
+		t.Fatal(err)
+	}
+	ai, _ = svc.AISettings(ctx)
+	if ai.ProxyURL != "http://proxy2.example.com:8080" {
+		t.Fatalf("proxy_url replace failed: %q", ai.ProxyURL)
+	}
+
+	// Invalid proxy URLs are rejected at save and nothing is persisted.
+	form.AI.ProxyURL = "ftp://proxy.example.com:21"
+	if _, err := svc.Update(ctx, form); err != domain.ErrInvalidProxy {
+		t.Fatalf("invalid proxy err = %v, want ErrInvalidProxy", err)
+	}
+	ai, _ = svc.AISettings(ctx)
+	if ai.ProxyURL != "http://proxy2.example.com:8080" {
+		t.Fatalf("rejected save persisted proxy_url: %q", ai.ProxyURL)
+	}
+}

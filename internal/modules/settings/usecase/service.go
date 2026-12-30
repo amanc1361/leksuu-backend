@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/leksuu/platform/internal/modules/settings/domain"
+	"github.com/leksuu/platform/internal/shared/aiproxy"
 )
 
 type Service struct {
@@ -69,6 +70,9 @@ func (s *Service) Update(ctx context.Context, in domain.Settings) (*domain.Setti
 		}
 	}
 	in.Normalize()
+	if err := aiproxy.Validate(in.AI.ProxyURL); err != nil {
+		return nil, domain.ErrInvalidProxy
+	}
 	if err := s.repo.Save(ctx, &in); err != nil {
 		return nil, err
 	}
