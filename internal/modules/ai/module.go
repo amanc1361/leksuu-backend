@@ -26,6 +26,8 @@ type Deps struct {
 	Settings usecase.SettingsProvider
 	// Usage is the usage ledger behind per-user caps (optional).
 	Usage domain.UsageRepository
+	// Tokens verifies single-use ws-tickets for the live voice relay.
+	Tokens rest.TokenParser
 }
 
 type Module struct {
@@ -38,7 +40,7 @@ func New(d Deps) *Module {
 	var p usecase.Provider
 	switch d.ProviderKind {
 	case "openai":
-		p = openAIProvider{baseURL: d.BaseURL, model: d.Model, apiKey: d.APIKey, temperature: 0.4, noThink: d.DisableThinking, client: &http.Client{Timeout: 120 * time.Second}}
+		p = openAIProvider{baseURL: d.BaseURL, model: d.Model, apiKey: d.APIKey, temperature: 0.4, noThink: d.DisableThinking, client: aiproxy.Client(120*time.Second, "")}
 	default:
 		p = stubProvider{}
 	}
@@ -57,7 +59,11 @@ func New(d Deps) *Module {
 	if d.Usage != nil {
 		svc.SetUsageRepository(d.Usage)
 	}
-	return &Module{svc: svc, handler: rest.NewHandler(svc), guard: d.Guard}
+	handler := rest.NewHandler(svc)
+	if d.Tokens != nil {
+		handler.SetTokenParser(d.Tokens)
+	}
+	return &Module{svc: svc, handler: handler, guard: d.Guard}
 }
 
 // Service exposes the AI usecase (quota checks for pronunciation, reports).

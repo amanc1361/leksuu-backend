@@ -1,0 +1,68 @@
+# Leksuu edge config — versioned in git (previously only on the server).
+#
+# OPERATOR ACTION REQUIRED: this file does nothing until the production
+# caddy container is pointed at it, e.g. mount it over the live config:
+#   -v /path/to/repo/Caddyfile:/etc/caddy/Caddyfile:ro
+# (or copy it to the existing /opt/platform/edge/conf.d/leksuu.caddy),
+# then validate and reload:
+#   docker exec <caddy-container> caddy validate --config /etc/caddy/Caddyfile
+#   docker exec <caddy-container> caddy reload   --config /etc/caddy/Caddyfile
+# Upstream names `api` / `frontend` assume caddy shares a Docker network with
+# those containers (as in the previous proposed config). If caddy runs on a
+# different network, replace them with the reachable container names or
+# 127.0.0.1:<published-port>. The localization route keeps its existing
+# container name; delete that handle block if the service is retired.
+#
+# Security headers mirror the API's own (internal/shared/web/headers.go):
+# the strict CSP applies to /api/* only — it would break the HTML frontend.
+
+leksuu.ir, www.leksuu.ir {
+	encode zstd gzip
+
+	# Localization MCP (existing production route, retained).
+	handle_path /localization/* {
+		request_body {
+			max_size 256KB
+		}
+		reverse_proxy leksuu-localization-mcp-1:8000
+	}
+
+	# API: same strict headers the Go middleware sets (defence in depth if a
+	# route ever bypasses it), no caching added here.
+	handle /api/v1/* {
+		header {
+			Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "no-referrer"
+			Strict-Transport-Security "max-age=31536000; includeSubDomains"
+			-Server
+		}
+		reverse_proxy api:8080
+	}
+
+	# Media: content-addressed files are immutable. `?Cache-Control` sets the
+	# header ONLY if the API did not already set one, so protected media keeps
+	# its private/no-store response and is never made publicly cacheable here.
+	handle /media/* {
+		reverse_proxy api:8080 {
+			header_down ?Cache-Control "public, max-age=31536000, immutable"
+		}
+	}
+
+	# Frontend (Next.js standalone).
+	handle {
+		# Content-hashed build assets: cache forever.
+		@static path /_next/static/* /fonts/*
+		header @static Cache-Control "public, max-age=31536000, immutable"
+		header {
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "strict-origin-when-cross-origin"
+			Strict-Transport-Security "max-age=31536000; includeSubDomains"
+			Permissions-Policy "camera=(self), microphone=(self), geolocation=()"
+			-Server
+		}
+		reverse_proxy frontend:3000
+	}
+}

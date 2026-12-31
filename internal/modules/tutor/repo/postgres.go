@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/leksuu/platform/internal/modules/tutor/domain"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 type PostgresTutorRepo struct{ pool *pgxpool.Pool }
@@ -42,10 +43,19 @@ func (r *PostgresTutorRepo) scanTutor(row interface {
 	return &t, nil
 }
 
-func (r *PostgresTutorRepo) ListTutors(ctx context.Context, lang string) ([]domain.Tutor, error) {
+func (r *PostgresTutorRepo) ListTutors(ctx context.Context, lang, status string, limit, offset int) ([]domain.Tutor, error) {
+	limit, offset = paging.Normalize(limit, offset)
+	// languages is a comma-joined list; match whole elements (trimmed, as
+	// splitLangs does) rather than substrings, so "en" never matches "enx".
 	rows, err := r.pool.Query(ctx,
 		`SELECT id, name, headline, bio, languages, avatar_url, hourly_gems, rating_avg, rating_count, user_id, status
-		   FROM tutors ORDER BY rating_avg DESC, name`)
+		   FROM tutors
+		  WHERE ($1 = '' OR EXISTS (
+		          SELECT 1 FROM unnest(string_to_array(languages, ',')) AS l(code)
+		           WHERE btrim(l.code) = $1))
+		    AND ($2 = '' OR status = $2)
+		  ORDER BY rating_avg DESC, name
+		  LIMIT $3 OFFSET $4`, lang, status, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -55,18 +65,6 @@ func (r *PostgresTutorRepo) ListTutors(ctx context.Context, lang string) ([]doma
 		t, err := r.scanTutor(rows)
 		if err != nil {
 			return nil, err
-		}
-		if lang != "" {
-			ok := false
-			for _, l := range t.Languages {
-				if l == lang {
-					ok = true
-					break
-				}
-			}
-			if !ok {
-				continue
-			}
 		}
 		out = append(out, *t)
 	}

@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
+	aidomain "github.com/leksuu/platform/internal/modules/ai/domain"
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
 	"github.com/leksuu/platform/internal/modules/pronunciation/usecase"
 	"github.com/leksuu/platform/internal/shared/apperr"
@@ -39,7 +41,9 @@ func (h *Handler) tier(r *http.Request, pr authn.Principal) string {
 	return "free"
 }
 
-const maxAudio = 8 << 20 // 8 MiB
+// multipartSlack bounds form overhead (expected/lang/line fields and
+// boundaries) on top of the audio cap when limiting the request body.
+const multipartSlack = 256 << 10
 
 func (h *Handler) Score(w http.ResponseWriter, r *http.Request) {
 	pr, ok := authn.FromContext(r.Context())
@@ -47,16 +51,15 @@ func (h *Handler) Score(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, apperr.ErrInternal)
 		return
 	}
-	release := func() {}
-	if h.quota != nil {
-		var err error
-		release, err = h.quota.ReserveQuota(r.Context(), pr.Subject, h.tier(r, pr), "pron", "", 1)
-		if err != nil {
-			web.Error(w, r, err)
+	// Read and size-check the recording BEFORE reserving quota, so an
+	// oversized upload neither consumes a cap unit nor reaches a provider.
+	r.Body = http.MaxBytesReader(w, r.Body, domain.MaxAudioBytes+multipartSlack)
+	if err := r.ParseMultipartForm(domain.MaxAudioBytes); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			web.Error(w, r, usecase.ErrAudioTooLarge)
 			return
 		}
-	}
-	if err := r.ParseMultipartForm(maxAudio); err != nil {
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
@@ -66,20 +69,44 @@ func (h *Handler) Score(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxAudio))
+	data, err := io.ReadAll(io.LimitReader(file, domain.MaxAudioBytes+1))
 	if err != nil {
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
+	if err := usecase.CheckAudioCap(data); err != nil {
+		web.Error(w, r, err)
+		return
+	}
+	var res aidomain.Reservation
+	if h.quota != nil {
+		var err error
+		res, err = h.quota.ReserveQuota(r.Context(), pr.Subject, h.tier(r, pr), "pron", "", 1)
+		if err != nil {
+			web.Error(w, r, err)
+			return
+		}
+	}
 	line, _ := strconv.Atoi(r.FormValue("line"))
-	a, ls, err := h.svc.Score(r.Context(), pr.Subject, r.FormValue("item_id"), line, domain.ScoreInput{
+	a, ls, usage, err := h.svc.Score(r.Context(), pr.Subject, r.FormValue("item_id"), line, domain.ScoreInput{
 		Expected:    r.FormValue("expected"),
 		Lang:        r.FormValue("lang"),
 		Audio:       data,
 		ContentType: hdr.Header.Get("Content-Type"),
 	})
+	provider := h.svc.ProviderName(r.Context())
+	if res != nil {
+		if err != nil && !usage.Reported {
+			res.Release()
+		} else {
+			prov, model := provider, ""
+			if i := strings.Index(provider, ":"); i >= 0 {
+				prov, model = provider[:i], provider[i+1:]
+			}
+			res.Settle(r.Context(), prov, model, usage)
+		}
+	}
 	if err != nil {
-		release()
 		if errors.Is(err, usecase.ErrScoringUnavailable) {
 			web.JSON(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]string{"code": "pronunciation.unavailable", "message": "Pronunciation assessment is not configured."}})
 			return
@@ -87,7 +114,7 @@ func (h *Handler) Score(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, err)
 		return
 	}
-	resp := map[string]any{"assessment": a, "provider": h.svc.ProviderName(r.Context())}
+	resp := map[string]any{"assessment": a, "provider": provider}
 	if ls != nil {
 		resp["line_score"] = ls
 	}

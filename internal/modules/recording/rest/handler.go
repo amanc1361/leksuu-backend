@@ -107,18 +107,18 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	web.JSON(w, http.StatusOK, map[string]any{"recordings": recs})
 }
 
-// AdminList returns every recording plus the total storage used (admin only).
+// AdminList returns one page of recordings (?limit=&offset=, default page
+// 500) plus the global total storage used (admin only). The response shape
+// is unchanged: count and total_bytes always describe the whole table,
+// recordings only the requested page.
 func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
-	recs, err := h.svc.ListAll(r.Context())
+	limit, offset := web.PageParams(r)
+	recs, count, total, err := h.svc.ListPage(r.Context(), limit, offset)
 	if err != nil {
 		web.Error(w, r, err)
 		return
 	}
-	var total int64
-	for _, rec := range recs {
-		total += rec.SizeBytes
-	}
-	web.JSON(w, http.StatusOK, map[string]any{"recordings": recs, "total_bytes": total, "count": len(recs), "retention_days": h.svc.RetentionDays()})
+	web.JSON(w, http.StatusOK, map[string]any{"recordings": recs, "total_bytes": total, "count": count, "retention_days": h.svc.RetentionDays()})
 }
 
 // AdminDelete removes a recording's object + metadata to free storage (admin only).

@@ -64,7 +64,7 @@ func TestGroupClassLifecycle(t *testing.T) {
 	}
 
 	// Browse shows the class with enrolled=2/full; MyClasses shows it for stu-1.
-	bv, _ := svc.Browse(ctx, "stu-1")
+	bv, _ := svc.Browse(ctx, "stu-1", 0, 0)
 	if len(bv) != 1 || bv[0].Enrolled != 2 || !bv[0].IsFull || !bv[0].Joined {
 		t.Fatalf("browse = %+v", bv)
 	}

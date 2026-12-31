@@ -282,9 +282,9 @@ func (s *Service) view(ctx context.Context, c domain.ClassSession, viewerID stri
 	return ClassView{ClassSession: c, TutorName: name, Enrolled: enrolled, IsFull: enrolled >= c.Capacity, Joined: joined}
 }
 
-// Browse lists upcoming group classes a student can enroll in.
-func (s *Service) Browse(ctx context.Context, viewerID string) ([]ClassView, error) {
-	cs, err := s.repo.ListUpcoming(ctx, s.now())
+// Browse lists one page of upcoming group classes a student can enroll in.
+func (s *Service) Browse(ctx context.Context, viewerID string, limit, offset int) ([]ClassView, error) {
+	cs, err := s.repo.ListUpcoming(ctx, s.now(), limit, offset)
 	if err != nil {
 		return nil, err
 	}

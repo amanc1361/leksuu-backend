@@ -8,6 +8,7 @@ import (
 
 	"github.com/leksuu/platform/internal/modules/tutor/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 // MemoryTutorRepo is an in-memory tutor store (dev/tests) seeded with demo tutors
@@ -70,12 +71,15 @@ func (r *MemoryTutorRepo) seed() {
 	}
 }
 
-func (r *MemoryTutorRepo) ListTutors(_ context.Context, lang string) ([]domain.Tutor, error) {
+func (r *MemoryTutorRepo) ListTutors(_ context.Context, lang, status string, limit, offset int) ([]domain.Tutor, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]domain.Tutor, 0, len(r.order))
 	for _, id := range r.order {
 		t := r.tutors[id]
+		if status != "" && t.Status != status {
+			continue
+		}
 		if lang != "" {
 			ok := false
 			for _, l := range t.Languages {
@@ -90,7 +94,7 @@ func (r *MemoryTutorRepo) ListTutors(_ context.Context, lang string) ([]domain.T
 		}
 		out = append(out, *t)
 	}
-	return out, nil
+	return paging.Slice(out, limit, offset), nil
 }
 
 func (r *MemoryTutorRepo) Tutor(_ context.Context, id string) (*domain.Tutor, error) {

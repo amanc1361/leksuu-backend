@@ -8,10 +8,15 @@ import (
 	"github.com/leksuu/platform/internal/modules/ai/domain"
 )
 
-type fakeProvider struct{ out string }
+type fakeProvider struct {
+	out   string
+	usage domain.TokenUsage
+}
 
-func (fakeProvider) Name() string                                               { return "fake" }
-func (f fakeProvider) Complete(context.Context, string, string) (string, error) { return f.out, nil }
+func (fakeProvider) Name() string { return "fake" }
+func (f fakeProvider) Complete(context.Context, string, string, int) (string, domain.TokenUsage, error) {
+	return f.out, f.usage, nil
+}
 
 func TestDraftParsesFencedJSON(t *testing.T) {
 	svc := NewService(fakeProvider{out: "```json\n{\"title\":\"T\",\"story\":\"I go. I eat.\",\"story_translation\":\"x\",\"pov_questions\":[\"q1\"],\"exercises\":[{\"kind\":\"mcq\",\"prompt\":\"p\",\"options\":[\"a\",\"b\"],\"answer\":\"a\"}]}\n```"})
@@ -79,7 +84,7 @@ func TestTranslateRejectsEmpty(t *testing.T) {
 func TestWritingFeedbackParses(t *testing.T) {
 	svc := NewService(fakeProvider{out: "```json\n{\"corrected\":\"I go home.\",\"cefr\":\"A1\",\"score\":80," +
 		"\"summary\":\"خوب بود\",\"issues\":[{\"original\":\"I goes\",\"suggestion\":\"I go\",\"explanation\":\"با I فعل ساده می‌آید\"}]}\n```"})
-	fb, _, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "I goes home"})
+	fb, _, _, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "I goes home"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,14 +95,14 @@ func TestWritingFeedbackParses(t *testing.T) {
 
 func TestWritingFeedbackRejectsEmptyText(t *testing.T) {
 	svc := NewService(fakeProvider{out: "{}"})
-	if _, _, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "   "}); err == nil {
+	if _, _, _, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "   "}); err == nil {
 		t.Fatal("expected error for empty text")
 	}
 }
 
 func TestWritingFeedbackClampsScore(t *testing.T) {
 	svc := NewService(fakeProvider{out: "{\"corrected\":\"x\",\"cefr\":\"A2\",\"score\":150,\"summary\":\"s\",\"issues\":[]}"})
-	fb, _, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "x"})
+	fb, _, _, err := svc.WritingFeedback(context.Background(), domain.WritingInput{Text: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +113,7 @@ func TestWritingFeedbackClampsScore(t *testing.T) {
 
 func TestChatParses(t *testing.T) {
 	svc := NewService(fakeProvider{out: "{\"reply\":\"Hi! How are you?\",\"translation\":\"سلام! حالت چطوره؟\"}"})
-	rep, _, err := svc.Chat(context.Background(), domain.ChatInput{Messages: []domain.ChatMessage{{Role: "user", Content: "hi"}}})
+	rep, _, _, err := svc.Chat(context.Background(), domain.ChatInput{Messages: []domain.ChatMessage{{Role: "user", Content: "hi"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +127,7 @@ func TestChatParses(t *testing.T) {
 
 func TestChatRejectsEmptyHistory(t *testing.T) {
 	svc := NewService(fakeProvider{out: "{}"})
-	if _, _, err := svc.Chat(context.Background(), domain.ChatInput{}); err == nil {
+	if _, _, _, err := svc.Chat(context.Background(), domain.ChatInput{}); err == nil {
 		t.Fatal("expected error for empty messages")
 	}
 }
@@ -134,16 +139,16 @@ type recordingProvider struct {
 }
 
 func (recordingProvider) Name() string { return "rec" }
-func (p recordingProvider) Complete(_ context.Context, _ string, user string) (string, error) {
+func (p recordingProvider) Complete(_ context.Context, _ string, user string, _ int) (string, domain.TokenUsage, error) {
 	*p.user = user
-	return p.out, nil
+	return p.out, domain.TokenUsage{}, nil
 }
 
 func TestChatRoleplayOpensWithoutHistory(t *testing.T) {
 	var user string
 	svc := NewService(recordingProvider{out: `{"reply":"Hi, I'm Sam. What's your name?","translation":"x"}`, user: &user})
 	sc := &domain.ChatScenario{Title: "Giving your name", Goal: "Say your name and ask for someone else's name", AIRole: "a new colleague"}
-	rep, _, err := svc.Chat(context.Background(), domain.ChatInput{Scenario: sc})
+	rep, _, _, err := svc.Chat(context.Background(), domain.ChatInput{Scenario: sc})
 	if err != nil || rep.Reply == "" {
 		t.Fatalf("roleplay opening failed: %v", err)
 	}
@@ -152,7 +157,7 @@ func TestChatRoleplayOpensWithoutHistory(t *testing.T) {
 			t.Fatalf("prompt is missing %q:\n%s", want, user)
 		}
 	}
-	if _, _, err := svc.Chat(context.Background(), domain.ChatInput{Scenario: &domain.ChatScenario{}}); err == nil {
+	if _, _, _, err := svc.Chat(context.Background(), domain.ChatInput{Scenario: &domain.ChatScenario{}}); err == nil {
 		t.Fatal("an empty scenario with no history must be rejected")
 	}
 }

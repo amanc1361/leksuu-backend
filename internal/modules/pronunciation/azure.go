@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 
+	aidomain "github.com/leksuu/platform/internal/modules/ai/domain"
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
 	"github.com/leksuu/platform/internal/shared/providererr"
@@ -48,12 +49,14 @@ func (p azureScorer) azureLocale(lang string) string {
 	}
 }
 
-func (p azureScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
+func (p azureScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, aidomain.TokenUsage, error) {
 	a, err := p.score(ctx, in)
 	if err != nil {
 		providererr.Log(ctx, "pron", "azure", p.region, err)
 	}
-	return a, err
+	// Azure bills per audio hour, not tokens: no token usage to report,
+	// the ledger keeps the flat per-score estimate.
+	return a, aidomain.TokenUsage{}, err
 }
 
 func (p azureScorer) score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {

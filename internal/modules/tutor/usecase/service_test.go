@@ -238,7 +238,7 @@ func TestTutorApplicationFlow(t *testing.T) {
 	svc.SetRoles(roles)
 	ctx := context.Background()
 
-	baseList, _ := svc.ListTutors(ctx, "")
+	baseList, _ := svc.ListTutors(ctx, "", 0, 0)
 	base := len(baseList)
 
 	// Apply -> pending, hidden from public list, not a tutor yet.
@@ -249,7 +249,7 @@ func TestTutorApplicationFlow(t *testing.T) {
 	if app.Status != domain.StatusPending {
 		t.Fatalf("status = %s, want pending", app.Status)
 	}
-	if l, _ := svc.ListTutors(ctx, ""); len(l) != base {
+	if l, _ := svc.ListTutors(ctx, "", 0, 0); len(l) != base {
 		t.Fatal("pending tutor must not appear in public list")
 	}
 	if ok, _ := svc.IsTutor(ctx, "user-1"); ok {
@@ -267,7 +267,7 @@ func TestTutorApplicationFlow(t *testing.T) {
 	if err := svc.Approve(ctx, app.ID); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ := svc.ListTutors(ctx, ""); len(l) != base+1 {
+	if l, _ := svc.ListTutors(ctx, "", 0, 0); len(l) != base+1 {
 		t.Fatal("approved tutor must appear in public list")
 	}
 	if ok, _ := svc.IsTutor(ctx, "user-1"); !ok {
@@ -282,7 +282,7 @@ func TestTutorApplicationFlow(t *testing.T) {
 	if err := svc.Reject(ctx, app2.ID, "not enough experience"); err != nil {
 		t.Fatal(err)
 	}
-	if l, _ := svc.ListTutors(ctx, ""); len(l) != base+1 {
+	if l, _ := svc.ListTutors(ctx, "", 0, 0); len(l) != base+1 {
 		t.Fatal("rejected tutor must not appear in public list")
 	}
 }
@@ -564,7 +564,7 @@ func TestCreateTutorWithAccountAndDelete(t *testing.T) {
 		t.Fatalf("teacher role not granted")
 	}
 	// appears in public list (approved)
-	list, _ := svc.ListTutors(ctx, "")
+	list, _ := svc.ListTutors(ctx, "", 0, 0)
 	found := false
 	for _, x := range list {
 		if x.ID == tt.ID {

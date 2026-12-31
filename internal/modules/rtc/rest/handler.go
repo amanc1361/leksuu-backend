@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/leksuu/platform/internal/modules/rtc/usecase"
-	"github.com/leksuu/platform/internal/modules/rtc/ws"
 	"github.com/leksuu/platform/internal/shared/apperr"
 	"github.com/leksuu/platform/internal/shared/authn"
 	"github.com/leksuu/platform/internal/shared/web"
+	"github.com/leksuu/platform/internal/shared/ws"
 )
 
 type Guard interface {

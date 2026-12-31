@@ -192,3 +192,64 @@ func TestClientInvalidProxyFailsClearly(t *testing.T) {
 		t.Fatalf("error leaks proxy credentials: %v", err)
 	}
 }
+
+// Providers are rebuilt per request; the transport (and its pooled
+// SOCKS5+TCP+TLS connections through the tunnel) must not be.
+func TestClientReusesTransportPerProxyURL(t *testing.T) {
+	a1 := Client(5*time.Second, "socks5://bob:hunter2@proxy.example.com:1080")
+	a2 := Client(60*time.Second, "socks5://bob:hunter2@proxy.example.com:1080/")
+	if a1.Transport != a2.Transport {
+		t.Fatal("same proxy URL must share one transport (keepalive pool)")
+	}
+	if a1.Timeout == a2.Timeout {
+		t.Fatal("clients keep their own timeouts; only the transport is shared")
+	}
+	b := Client(5*time.Second, "socks5://bob:hunter2@other.example.com:1080")
+	if b.Transport == a1.Transport {
+		t.Fatal("different proxy URL must get a different transport")
+	}
+	c := Client(5*time.Second, "socks5://alice:hunter2@proxy.example.com:1080")
+	if c.Transport == a1.Transport {
+		t.Fatal("different proxy credentials must get a different transport")
+	}
+	d1 := Client(5*time.Second, "")
+	d2 := Client(5*time.Second, "  ")
+	if d1.Transport != d2.Transport {
+		t.Fatal("direct traffic must share the cached direct transport")
+	}
+	if d1.Transport == a1.Transport {
+		t.Fatal("direct and proxied traffic must not share a transport")
+	}
+	tr, ok := a1.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport type %T, want *http.Transport", a1.Transport)
+	}
+	if tr.MaxIdleConnsPerHost < 10 || tr.IdleConnTimeout != 90*time.Second {
+		t.Fatalf("idle pool not tuned for reuse: MaxIdleConnsPerHost=%d IdleConnTimeout=%s",
+			tr.MaxIdleConnsPerHost, tr.IdleConnTimeout)
+	}
+}
+
+// Concurrent per-request provider construction must be race-free and still
+// converge on one transport per route.
+func TestClientTransportCacheConcurrent(t *testing.T) {
+	const workers = 32
+	transports := make(chan http.RoundTripper, workers)
+	done := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		go func() {
+			transports <- Client(time.Second, "http://proxy.example.com:18080").Transport
+			done <- struct{}{}
+		}()
+	}
+	var first http.RoundTripper
+	for i := 0; i < workers; i++ {
+		<-done
+		tr := <-transports
+		if first == nil {
+			first = tr
+		} else if tr != first {
+			t.Fatal("concurrent clients for one proxy URL got different transports")
+		}
+	}
+}

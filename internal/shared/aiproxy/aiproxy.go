@@ -8,6 +8,17 @@
 // Supported proxy URLs: http://, https:// and socks5://, each optionally
 // carrying user:pass credentials. The URL is a secret: it is masked in
 // admin responses and never embedded in errors or logs (host only).
+//
+// Transports are cached process-wide, keyed by the (canonicalized) proxy
+// URL — direct traffic uses its own cached transport too. Providers are
+// rebuilt per request from admin settings, but they all share the cached
+// transport, so the SOCKS5 dial through the egress tunnel plus the TCP and
+// TLS handshakes to the provider are paid once and then reused via HTTP
+// keepalive instead of on every AI call. When the admin changes the proxy
+// URL the new value is a new cache key (new transport); the old transport's
+// idle connections drain on IdleConnTimeout. Cache keys are admin-configured
+// values only, so the map stays tiny; keys (which may carry credentials)
+// live in memory only and are never logged.
 package aiproxy
 
 import (
@@ -17,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -55,10 +67,79 @@ func parse(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// transportCache maps a canonical proxy-URL key ("" = direct) to the shared
+// *http.Transport for that route.
+var transportCache sync.Map // string -> *http.Transport
+
+// cacheKey canonicalizes a parsed proxy URL so trivially different spellings
+// of the same route (host case, trailing slash) share one transport. The
+// key may contain credentials; it is only ever a map key, never logged.
+func cacheKey(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(strings.ToLower(u.Scheme))
+	b.WriteString("://")
+	if u.User != nil {
+		b.WriteString(u.User.String())
+		b.WriteString("@")
+	}
+	b.WriteString(strings.ToLower(u.Host))
+	return b.String()
+}
+
+// newTransport clones the default transport and tunes the idle pool for AI
+// traffic: several concurrent learner calls to the same provider host should
+// each find a warm connection (the default MaxIdleConnsPerHost is 2), and a
+// connection through the tunnel is worth keeping for ~90s of idleness.
+func newTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConns = 100
+	t.MaxIdleConnsPerHost = 10
+	t.IdleConnTimeout = 90 * time.Second
+	return t
+}
+
+// transportFor returns the cached transport for a parsed proxy URL (nil =
+// direct), building and caching it on first use. Safe for concurrent use:
+// racing builders produce equivalent transports and LoadOrStore keeps one;
+// the loser was never used, so it holds no connections to drain.
+func transportFor(u *url.URL) (*http.Transport, error) {
+	key := cacheKey(u)
+	if v, ok := transportCache.Load(key); ok {
+		return v.(*http.Transport), nil
+	}
+	transport := newTransport()
+	if u != nil {
+		switch u.Scheme {
+		case "http", "https":
+			transport.Proxy = http.ProxyURL(u)
+		case "socks5":
+			dialer, derr := socksDialer(u)
+			if derr != nil {
+				return nil, derr
+			}
+			transport.Proxy = nil
+			if cd, ok := dialer.(proxy.ContextDialer); ok {
+				transport.DialContext = cd.DialContext
+			} else {
+				transport.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+					return dialer.Dial(network, addr)
+				}
+			}
+		}
+	}
+	actual, _ := transportCache.LoadOrStore(key, transport)
+	return actual.(*http.Transport), nil
+}
+
 // Client returns an HTTP client with the given timeout whose traffic goes
-// through proxyURL (empty = direct, default transport). An invalid proxyURL
-// yields a client whose every request fails with a clear error, so a bad
-// stored value surfaces in provider logs and the admin test instead of
+// through proxyURL (empty = direct). The client itself is new (timeouts
+// differ per feature) but its Transport is the cached, shared one for that
+// route, so connections are pooled and reused across requests. An invalid
+// proxyURL yields a client whose every request fails with a clear error, so
+// a bad stored value surfaces in provider logs and the admin test instead of
 // silently bypassing the proxy (which would leak the unsupported egress IP
 // and fail at the provider anyway). Settings save rejects invalid values,
 // so this is only a backstop for values stored before validation existed.
@@ -67,32 +148,9 @@ func Client(timeout time.Duration, proxyURL string) *http.Client {
 	if err != nil {
 		return &http.Client{Timeout: timeout, Transport: errTransport{err: err}}
 	}
-	if u == nil {
-		return &http.Client{Timeout: timeout}
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	switch u.Scheme {
-	case "http", "https":
-		transport.Proxy = http.ProxyURL(u)
-	case "socks5":
-		var auth *proxy.Auth
-		if u.User != nil {
-			pass, _ := u.User.Password()
-			auth = &proxy.Auth{User: u.User.Username(), Password: pass}
-		}
-		dialer, derr := proxy.SOCKS5("tcp", u.Host, auth, proxy.Direct)
-		if derr != nil {
-			return &http.Client{Timeout: timeout, Transport: errTransport{
-				err: fmt.Errorf("ai proxy: cannot use socks5 proxy at %s: %w", u.Host, derr)}}
-		}
-		transport.Proxy = nil
-		if cd, ok := dialer.(proxy.ContextDialer); ok {
-			transport.DialContext = cd.DialContext
-		} else {
-			transport.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-				return dialer.Dial(network, addr)
-			}
-		}
+	transport, err := transportFor(u)
+	if err != nil {
+		return &http.Client{Timeout: timeout, Transport: errTransport{err: err}}
 	}
 	return &http.Client{Timeout: timeout, Transport: transport}
 }

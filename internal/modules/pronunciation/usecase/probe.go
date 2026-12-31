@@ -23,7 +23,7 @@ func (s *Service) ProbePronunciation(ctx context.Context) (string, string, error
 	if !scorerAvailable(scorer) {
 		return provider, model, ErrScoringUnavailable
 	}
-	_, err := scorer.Score(ctx, domain.ScoreInput{
+	_, _, err := scorer.Score(ctx, domain.ScoreInput{
 		Expected: "hello", Lang: "en", Audio: SilentWAV(), ContentType: "audio/wav",
 	})
 	return provider, model, err

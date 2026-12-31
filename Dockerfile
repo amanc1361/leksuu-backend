@@ -5,15 +5,21 @@ RUN apk add --no-cache git
 # GOPROXY is overridable for restricted networks (e.g. an Iranian Go proxy):
 #   docker compose build --build-arg GOPROXY=https://goproxy.cn,direct
 ARG GOPROXY=https://proxy.golang.org,direct
-ENV GOPROXY=${GOPROXY}
+ENV GOPROXY=${GOPROXY} CGO_ENABLED=0 GOOS=linux
+# Dependencies first: this layer is cached until go.mod/go.sum change, so a
+# normal source-only change neither re-downloads modules nor recompiles them.
+# go.sum is committed and the build is readonly: NO `go mod tidy` at build
+# time (it made builds non-reproducible and could silently change versions).
+# If this step fails, run `go mod tidy` locally and commit go.mod/go.sum.
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 # Production includes the pgx and S3 adapters. If S3_BUCKET is empty the app
 # still falls back to local disk, so the same image works in development too.
-# Resolving dependencies here also
-# generates go.sum on first build (the default build is dependency-free).
-RUN go mod tidy
-RUN CGO_ENABLED=0 GOOS=linux go build -tags pgx,s3 -ldflags="-s -w" -o /out/api ./cmd/api && \
-    CGO_ENABLED=0 GOOS=linux go build -tags pgx -ldflags="-s -w" -o /out/migrate ./cmd/migrate
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go build -tags pgx,s3 -trimpath -ldflags="-s -w" -o /out/api ./cmd/api && \
+    go build -tags pgx -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate
 
 # ---- runtime stage: minimal, non-root ----
 FROM alpine:3.22 AS runtime
@@ -27,5 +33,8 @@ COPY --from=build /out/api /out/migrate /usr/local/bin/
 COPY migrations ./migrations
 USER app
 EXPOSE 8080
+# busybox wget is part of the alpine base; compose also sets this healthcheck.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1
 # Both binaries are on PATH; compose overrides this for the one-shot migrate job.
 CMD ["api"]

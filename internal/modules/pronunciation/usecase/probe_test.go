@@ -5,15 +5,16 @@ import (
 	"context"
 	"testing"
 
+	aidomain "github.com/leksuu/platform/internal/modules/ai/domain"
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
 )
 
 type probeScorer struct{ gotAudio []byte }
 
 func (probeScorer) Name() string { return "openai:gpt-audio-1.5" }
-func (p *probeScorer) Score(_ context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
+func (p *probeScorer) Score(_ context.Context, in domain.ScoreInput) (*domain.Assessment, aidomain.TokenUsage, error) {
 	p.gotAudio = in.Audio
-	return &domain.Assessment{Overall: 0, Words: []domain.WordScore{{Word: "hello", Score: 0}}}, nil
+	return &domain.Assessment{Overall: 0, Words: []domain.WordScore{{Word: "hello", Score: 0}}}, aidomain.TokenUsage{}, nil
 }
 
 func TestProbePronunciationSilentWAV(t *testing.T) {
@@ -42,6 +43,6 @@ func TestProbePronunciationStubUnavailable(t *testing.T) {
 type stubLike struct{}
 
 func (stubLike) Name() string { return "stub" }
-func (stubLike) Score(context.Context, domain.ScoreInput) (*domain.Assessment, error) {
-	return &domain.Assessment{}, nil
+func (stubLike) Score(context.Context, domain.ScoreInput) (*domain.Assessment, aidomain.TokenUsage, error) {
+	return &domain.Assessment{}, aidomain.TokenUsage{}, nil
 }

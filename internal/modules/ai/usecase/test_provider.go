@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/leksuu/platform/internal/modules/ai/domain"
+	"github.com/leksuu/platform/internal/modules/ai/voice"
 	"github.com/leksuu/platform/internal/shared/apperr"
 	"github.com/leksuu/platform/internal/shared/providererr"
 )
@@ -30,7 +31,7 @@ type TestResult struct {
 }
 
 // TestProvider sends a minimal probe to the provider configured for one
-// feature ("chat" | "writing" | "pron") so an admin can verify
+// feature ("chat" | "writing" | "pron" | "voice") so an admin can verify
 // key/model/connection from the panel. Provider failures are reported in
 // the result (with HTTP status + response snippet), not as Go errors.
 func (s *Service) TestProvider(ctx context.Context, feature string) (TestResult, error) {
@@ -64,7 +65,7 @@ func (s *Service) TestProvider(ctx context.Context, feature string) (TestResult,
 		if i := strings.Index(p.Name(), ":"); i >= 0 && res.Model == "" {
 			res.Model = p.Name()[i+1:]
 		}
-		_, err := p.Complete(ctx, "You are a connection test. Reply with exactly: OK", "Reply with OK")
+		_, _, err := p.Complete(ctx, "You are a connection test. Reply with exactly: OK", "Reply with OK", 64)
 		if err != nil {
 			providererr.Log(ctx, feature+"-test", pcfg.Provider, pcfg.Model, err)
 		}
@@ -87,6 +88,28 @@ func (s *Service) TestProvider(ctx context.Context, feature string) (TestResult,
 			res.Model = model
 		}
 		return finish(err), nil
+	case domain.FeatureVoice:
+		// Probe the live-voice provider: dial and complete the session
+		// handshake (no greeting, no audio), then hang up. Works while
+		// voice is still disabled, so an admin can verify key/model/proxy
+		// before switching it on.
+		res.Provider = cfg.Voice.Provider
+		res.Model = cfg.VoiceModel()
+		vcfg, err := resolveVoiceConfig(cfg)
+		if err != nil {
+			return finish(errVoiceKeyMissing(cfg.Voice.Provider)), nil
+		}
+		dial := s.voiceDial
+		if dial == nil {
+			dial = voice.Dial
+		}
+		sess, err := dial(ctx, vcfg, voice.Params{Lang: "en", Level: "A1"})
+		if err != nil {
+			providererr.Log(ctx, "voice-test", vcfg.Provider, vcfg.Model, err)
+			return finish(err), nil
+		}
+		_ = sess.Close()
+		return finish(nil), nil
 	default:
 		return TestResult{}, apperr.ErrBadRequest
 	}
@@ -101,3 +124,11 @@ func (e *stubError) Error() string {
 func errStubConfigured(feature string) error {
 	return &stubError{feature}
 }
+
+type voiceKeyError struct{ provider string }
+
+func (e *voiceKeyError) Error() string {
+	return "no API key for voice provider " + e.provider + ": set voice.api_key in AI settings, or configure the chat provider with a " + e.provider + " key so it can be reused"
+}
+
+func errVoiceKeyMissing(provider string) error { return &voiceKeyError{provider: provider} }

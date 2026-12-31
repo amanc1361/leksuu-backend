@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/leksuu/platform/internal/modules/classroom/domain"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 type MemoryClassRepo struct {
@@ -38,8 +39,8 @@ func (r *MemoryClassRepo) GetClass(_ context.Context, id string) (*domain.ClassS
 	return nil, nil
 }
 
-func (r *MemoryClassRepo) ListUpcoming(_ context.Context, now time.Time) ([]domain.ClassSession, error) {
-	return r.filter(func(c *domain.ClassSession) bool { return c.EndUTC().After(now) }), nil
+func (r *MemoryClassRepo) ListUpcoming(_ context.Context, now time.Time, limit, offset int) ([]domain.ClassSession, error) {
+	return paging.Slice(r.filter(func(c *domain.ClassSession) bool { return c.EndUTC().After(now) }), limit, offset), nil
 }
 
 func (r *MemoryClassRepo) ByTutor(_ context.Context, tutorID string) ([]domain.ClassSession, error) {

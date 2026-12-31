@@ -18,7 +18,7 @@ func TestHTTPScorerRequiresExplicitOverall(t *testing.T) {
 			}))
 			defer server.Close()
 			scorer := httpScorer{url: server.URL, client: server.Client()}
-			if _, err := scorer.Score(context.Background(), domain.ScoreInput{Expected: "hello", Audio: []byte{1}}); err == nil {
+			if _, _, err := scorer.Score(context.Background(), domain.ScoreInput{Expected: "hello", Audio: []byte{1}}); err == nil {
 				t.Fatal("missing score must not become a zero-valued assessment")
 			}
 		})
@@ -28,8 +28,8 @@ func TestHTTPScorerRequiresExplicitOverall(t *testing.T) {
 func TestStubScorerDeterministicAndShaped(t *testing.T) {
 	s := stubScorer{}
 	in := domain.ScoreInput{Expected: "hello how are you", Lang: "en", Audio: []byte{1, 2, 3}}
-	a1, _ := s.Score(context.Background(), in)
-	a2, _ := s.Score(context.Background(), in)
+	a1, _, _ := s.Score(context.Background(), in)
+	a2, _, _ := s.Score(context.Background(), in)
 	if a1.Overall != a2.Overall {
 		t.Fatalf("not deterministic: %d vs %d", a1.Overall, a2.Overall)
 	}

@@ -38,7 +38,7 @@ func New(d Deps) *Module {
 	var s usecase.Scorer
 	switch d.ProviderKind {
 	case "http":
-		s = httpScorer{url: d.URL, apiKey: d.APIKey, client: &http.Client{Timeout: 30 * time.Second}}
+		s = httpScorer{url: d.URL, apiKey: d.APIKey, client: aiproxy.Client(30*time.Second, "")}
 	default:
 		s = stubScorer{}
 	}

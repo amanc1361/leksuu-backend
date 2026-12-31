@@ -49,7 +49,7 @@ func (fPron) Summary(context.Context, string) (prondomain.Summary, error) {
 
 type fCourses struct{}
 
-func (fCourses) ListCourses(context.Context, string, string) ([]coursedomain.Course, error) {
+func (fCourses) ListCourses(context.Context, string, string, int, int) ([]coursedomain.Course, error) {
 	return []coursedomain.Course{{ID: "c1"}}, nil
 }
 func (fCourses) CourseProgress(context.Context, string, string) (*courseusecase.ProgressSummary, error) {

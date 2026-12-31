@@ -164,7 +164,8 @@ func itemView(iwe usecase.ItemWithExercises) map[string]any {
 
 func (h *Handler) ListCourses(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	courses, err := h.svc.ListCourses(r.Context(), q.Get("language"), q.Get("cefr"))
+	limit, offset := web.PageParams(r)
+	courses, err := h.svc.ListCourses(r.Context(), q.Get("language"), q.Get("cefr"), limit, offset)
 	if err != nil {
 		web.Error(w, r, err)
 		return

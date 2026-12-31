@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/leksuu/platform/internal/modules/ai/domain"
 	"github.com/leksuu/platform/internal/modules/ai/usecase"
 	"github.com/leksuu/platform/internal/shared/apperr"
 	"github.com/leksuu/platform/internal/shared/authn"
@@ -17,9 +18,9 @@ type countingProvider struct{ calls int }
 
 func (p *countingProvider) Name() string { return "counting" }
 
-func (p *countingProvider) Complete(_ context.Context, _, _ string) (string, error) {
+func (p *countingProvider) Complete(_ context.Context, _, _ string, _ int) (string, domain.TokenUsage, error) {
 	p.calls++
-	return `{"reply":"Hallo!"}`, nil
+	return `{"reply":"Hallo!"}`, domain.TokenUsage{}, nil
 }
 
 type premiumFor map[string]bool

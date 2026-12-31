@@ -1,6 +1,9 @@
 package domain
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // SecretMask replaces stored API keys in admin-facing settings responses.
 const SecretMask = "••••••••"
@@ -30,14 +33,66 @@ type AIPronConfig struct {
 	APIKey      string `json:"api_key"`
 }
 
-// AIVoiceConfig configures live voice conversation (relay not yet built;
-// the frontend reads this via GET /ai/voice/config).
+// AIVoiceConfig configures live voice conversation (the relay reads this
+// live; the frontend sees the safe subset via GET /ai/voice/config).
+// APIKey is optional: when empty the chat key is reused if the chat
+// provider is the same family (see AISettings.VoiceAPIKey); otherwise a
+// voice key is required. Model may stay empty for the provider default
+// (see AISettings.VoiceModel).
 type AIVoiceConfig struct {
 	Enabled        bool   `json:"enabled"`
 	Provider       string `json:"provider"` // "gemini" | "openai"
 	Model          string `json:"model"`
+	APIKey         string `json:"api_key"`
 	SessionMaxMin  int    `json:"session_max_min"`
 	IdleTimeoutSec int    `json:"idle_timeout_sec"`
+}
+
+// Default live-voice models per provider (admin-editable via Voice.Model).
+const (
+	DefaultVoiceModelOpenAI = "gpt-realtime"
+	DefaultVoiceModelGemini = "gemini-3.8-flash-live-preview"
+)
+
+// VoiceModel resolves the live-voice model: the admin value, or the
+// provider default when empty.
+func (a AISettings) VoiceModel() string {
+	if m := strings.TrimSpace(a.Voice.Model); m != "" {
+		return m
+	}
+	if a.Voice.Provider == "openai" {
+		return DefaultVoiceModelOpenAI
+	}
+	return DefaultVoiceModelGemini
+}
+
+// VoiceAPIKey resolves the key for the live-voice provider: the dedicated
+// voice key when set, else the chat key when the chat provider is the same
+// family — OpenAI voice with an OpenAI chat endpoint, Gemini voice with a
+// Gemini chat endpoint (detected by base-URL host, so a Gemini key is never
+// sent to OpenAI or vice versa). ok=false means a voice key must be set.
+func (a AISettings) VoiceAPIKey() (key string, ok bool) {
+	if k := strings.TrimSpace(a.Voice.APIKey); k != "" {
+		return k, true
+	}
+	if a.Chat.Provider != "openai_compatible" || strings.TrimSpace(a.Chat.APIKey) == "" {
+		return "", false
+	}
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(a.Chat.BaseURL)); err == nil {
+		host = strings.ToLower(u.Hostname())
+	}
+	switch a.Voice.Provider {
+	case "openai":
+		if host == "api.openai.com" {
+			return a.Chat.APIKey, true
+		}
+	case "gemini":
+		if host == "generativelanguage.googleapis.com" {
+			return a.Chat.APIKey, true
+		}
+	}
+	return "", false
 }
 
 // AICaps are the per-user monthly/daily limits for one subscription tier.
@@ -83,7 +138,7 @@ type AISettings struct {
 	Pron            AIPronConfig     `json:"pron"`
 	Voice           AIVoiceConfig    `json:"voice"`
 	// ProxyURL routes every outbound AI provider call (chat, writing,
-	// fallback, pronunciation) through an egress proxy:
+	// fallback, pronunciation, live voice) through an egress proxy:
 	// http://, https:// or socks5://, optionally with user:pass. Empty =
 	// direct. Needed when the server's country is unsupported by the
 	// provider (403 unsupported_country_region_territory). Treated as a
@@ -155,6 +210,7 @@ func (a *AISettings) Normalize() {
 		a.Voice.Provider = d.Voice.Provider
 	}
 	a.Voice.Model = strings.TrimSpace(a.Voice.Model)
+	a.Voice.APIKey = strings.TrimSpace(a.Voice.APIKey)
 	if a.Voice.SessionMaxMin <= 0 {
 		a.Voice.SessionMaxMin = d.Voice.SessionMaxMin
 	}
@@ -206,6 +262,7 @@ func (s Settings) Masked() Settings {
 	s.AI.Pron.AzureKey = mask(s.AI.Pron.AzureKey)
 	s.AI.Pron.HTTPKey = mask(s.AI.Pron.HTTPKey)
 	s.AI.Pron.APIKey = mask(s.AI.Pron.APIKey)
+	s.AI.Voice.APIKey = mask(s.AI.Voice.APIKey)
 	s.AI.ProxyURL = mask(s.AI.ProxyURL)
 	return s
 }
@@ -226,5 +283,6 @@ func (a *AISettings) MergeSecrets(stored AISettings) {
 	a.Pron.AzureKey = keep(a.Pron.AzureKey, stored.Pron.AzureKey)
 	a.Pron.HTTPKey = keep(a.Pron.HTTPKey, stored.Pron.HTTPKey)
 	a.Pron.APIKey = keep(a.Pron.APIKey, stored.Pron.APIKey)
+	a.Voice.APIKey = keep(a.Voice.APIKey, stored.Voice.APIKey)
 	a.ProxyURL = keep(a.ProxyURL, stored.ProxyURL)
 }

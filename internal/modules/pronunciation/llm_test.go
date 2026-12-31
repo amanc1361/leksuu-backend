@@ -42,7 +42,7 @@ func TestLLMScorerRequestShapeAndParsing(t *testing.T) {
 	if !scorer.Available() {
 		t.Fatal("scorer with key must be available")
 	}
-	a, err := scorer.Score(context.Background(), domain.ScoreInput{Expected: "How are you?", Lang: "en", Audio: audio})
+	a, _, err := scorer.Score(context.Background(), domain.ScoreInput{Expected: "How are you?", Lang: "en", Audio: audio})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestLLMScorerDefaultsAndUnavailableWithoutKey(t *testing.T) {
 	if g.Available() || o.Available() {
 		t.Fatal("scorer without key must not be available")
 	}
-	_, err := g.Score(context.Background(), domain.ScoreInput{Expected: "hello", Lang: "en", Audio: []byte{1}})
+	_, _, err := g.Score(context.Background(), domain.ScoreInput{Expected: "hello", Lang: "en", Audio: []byte{1}})
 	if err == nil || !strings.Contains(err.Error(), "pronunciation.unavailable") {
 		t.Fatalf("want pronunciation.unavailable, got %v", err)
 	}
@@ -115,7 +115,7 @@ func TestLLMScorerRejectsBadOutput(t *testing.T) {
 			_, _ = w.Write([]byte(body))
 		}))
 		scorer := newLLMScorer("openai", server.URL, "m", "k", server.Client())
-		if _, err := scorer.Score(context.Background(), domain.ScoreInput{Expected: "hello", Audio: []byte{1}}); err == nil {
+		if _, _, err := scorer.Score(context.Background(), domain.ScoreInput{Expected: "hello", Audio: []byte{1}}); err == nil {
 			t.Fatalf("body %s must error", body)
 		}
 		server.Close()
@@ -145,10 +145,40 @@ func TestScorerFactorySelectsLLMProviders(t *testing.T) {
 		if m.Service().Available(context.Background()) {
 			t.Fatalf("provider %s without key must be unavailable", provider)
 		}
-		_, _, err := m.Service().Score(context.Background(), "u1", "", 0,
+		_, _, _, err := m.Service().Score(context.Background(), "u1", "", 0,
 			domain.ScoreInput{Expected: "hello", Lang: "en", Audio: []byte{1}})
 		if err == nil || !strings.Contains(err.Error(), "pronunciation.unavailable") {
 			t.Fatalf("provider %s without key: want unavailable, got %v", provider, err)
+		}
+	}
+}
+
+func TestLLMScorerCapturesUsageAndCapsOutput(t *testing.T) {
+	body := `{"choices":[{"message":{"content":"{\"overall\":82,\"transcript\":\"hi\",\"words\":[]}"}}],` +
+		`"usage":{"prompt_tokens":400,"completion_tokens":200,"total_tokens":600,` +
+		`"prompt_tokens_details":{"audio_tokens":100,"text_tokens":300},` +
+		`"completion_tokens_details":{"audio_tokens":0,"text_tokens":200}}}`
+	for _, tc := range []struct{ provider, wantField string }{
+		{"gemini", "max_tokens"},
+		{"openai", "max_completion_tokens"},
+	} {
+		var payload map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &payload)
+			_, _ = w.Write([]byte(body))
+		}))
+		scorer := newLLMScorer(tc.provider, server.URL, "m", "k", server.Client())
+		_, usage, err := scorer.Score(context.Background(), domain.ScoreInput{Expected: "hi", Lang: "en", Audio: []byte{1}})
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !usage.Reported || usage.PromptAudioTokens != 100 || usage.PromptTextTokens != 300 || usage.TotalTokens != 600 {
+			t.Fatalf("%s: usage not captured: %+v", tc.provider, usage)
+		}
+		if payload[tc.wantField] != float64(800) {
+			t.Fatalf("%s: payload %s = %v, want 800", tc.provider, tc.wantField, payload[tc.wantField])
 		}
 	}
 }

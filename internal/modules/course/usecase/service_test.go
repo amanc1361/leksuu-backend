@@ -56,14 +56,14 @@ func TestBrowseTreeOrderedByPosition(t *testing.T) {
 	ctx := context.Background()
 	s := newService()
 
-	courses, err := s.ListCourses(ctx, "en", "A1")
+	courses, err := s.ListCourses(ctx, "en", "A1", 0, 0)
 	if err != nil || len(courses) != 1 {
 		t.Fatalf("list: %d courses, err=%v", len(courses), err)
 	}
 	cid := courses[0].ID
 
 	// filter that matches nothing
-	if other, _ := s.ListCourses(ctx, "fr", ""); len(other) != 0 {
+	if other, _ := s.ListCourses(ctx, "fr", "", 0, 0); len(other) != 0 {
 		t.Fatalf("expected no French courses, got %d", len(other))
 	}
 
@@ -144,7 +144,7 @@ func TestEffectiveLessonAccessResolution(t *testing.T) {
 	svc := usecase.NewService(r, repo.NewMemoryProgressRepo(r.LessonCourseID), nil, time.Now)
 	ctx := context.Background()
 
-	courses, _ := r.ListCourses(ctx, "", "")
+	courses, _ := r.ListCourses(ctx, "", "", nil, 0, 0)
 	if len(courses) == 0 {
 		t.Skip("no seeded courses")
 	}
@@ -553,7 +553,7 @@ func TestDisabledLanguageIsHiddenFromLearners(t *testing.T) {
 	ctx := context.Background()
 	courses := repo.NewMemoryCourseRepo()
 	s := usecase.NewService(courses, repo.NewMemoryProgressRepo(courses.LessonCourseID), nil, time.Now)
-	before, _ := s.ListCourses(ctx, "", "")
+	before, _ := s.ListCourses(ctx, "", "", 0, 0)
 	if len(before) == 0 {
 		t.Fatal("fixture should have courses")
 	}
@@ -564,7 +564,7 @@ func TestDisabledLanguageIsHiddenFromLearners(t *testing.T) {
 	if err := courses.SaveLanguage(ctx, domain.Language{Code: lang, Enabled: false, Position: 1}); err != nil {
 		t.Fatal(err)
 	}
-	after, _ := s.ListCourses(ctx, "", "")
+	after, _ := s.ListCourses(ctx, "", "", 0, 0)
 	for _, c := range after {
 		if c.Language == lang {
 			t.Fatalf("course %s of disabled %s still listed", c.ID, lang)

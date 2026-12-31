@@ -83,7 +83,8 @@ func (h *Handler) TutorClasses(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) Browse(w http.ResponseWriter, r *http.Request) {
 	uid, _ := sub(r)
-	vs, err := h.svc.Browse(r.Context(), uid)
+	limit, offset := web.PageParams(r)
+	vs, err := h.svc.Browse(r.Context(), uid, limit, offset)
 	if err != nil {
 		web.Error(w, r, err)
 		return

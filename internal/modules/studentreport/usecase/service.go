@@ -14,6 +14,7 @@ import (
 	prondomain "github.com/leksuu/platform/internal/modules/pronunciation/domain"
 	srsusecase "github.com/leksuu/platform/internal/modules/srs/usecase"
 	"github.com/leksuu/platform/internal/shared/apperr"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 type Gamification interface {
@@ -26,7 +27,7 @@ type Pron interface {
 	Summary(ctx context.Context, userID string) (prondomain.Summary, error)
 }
 type Courses interface {
-	ListCourses(ctx context.Context, language, cefr string) ([]coursedomain.Course, error)
+	ListCourses(ctx context.Context, language, cefr string, limit, offset int) ([]coursedomain.Course, error)
 	CourseProgress(ctx context.Context, userID, courseID string) (*courseusecase.ProgressSummary, error)
 }
 type Assignments interface {
@@ -123,7 +124,7 @@ func (s *Service) Build(ctx context.Context, tutorUserID, studentID string) (*St
 		}
 	}
 	if s.courses != nil {
-		if cs, err := s.courses.ListCourses(ctx, "", ""); err == nil && len(cs) > 0 {
+		if cs, err := s.courses.ListCourses(ctx, "", "", paging.DefaultLimit, 0); err == nil && len(cs) > 0 {
 			if cp, err := s.courses.CourseProgress(ctx, studentID, cs[0].ID); err == nil && cp != nil {
 				r.LessonsCompleted, r.LessonsTotal, r.Percent = cp.CompletedLessons, cp.TotalLessons, cp.Percent
 			}

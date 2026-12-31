@@ -1,0 +1,10 @@
+# Offsite backup runner: pg_dump (matching the postgres:17 server) + rclone
+# for S3-compatible upload. rclone chosen over aws-cli: single static binary
+# in Alpine's repos, endpoint/credentials purely from env, no Python weight.
+FROM alpine:3.22
+RUN apk add --no-cache ca-certificates postgresql17-client rclone \
+    && adduser -D -u 10002 backup
+COPY scripts/offsite-backup.sh /usr/local/bin/offsite-backup
+RUN chmod +x /usr/local/bin/offsite-backup
+USER backup
+ENTRYPOINT ["/usr/local/bin/offsite-backup"]

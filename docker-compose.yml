@@ -8,6 +8,17 @@
 # its own .env so its containers, volumes and ports never touch production.
 name: ${COMPOSE_PROJECT_NAME:-leksuu-backend}
 
+# Shared log rotation: json-file logs must never fill the single host disk.
+# 10 MB x 3 files per container. Resource limits below are env-overridable
+# (e.g. API_MEM_LIMIT=1g) so the operator can retune to the actual host size
+# without editing this file; defaults assume a small single host where the
+# media worker is the biggest consumer and must not starve api/db.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
     image: postgres:17-alpine
@@ -15,8 +26,14 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: leksuu
+    # shared_buffers sized for the default 1g cap below; raise both together.
+    command: ["postgres", "-c", "shared_buffers=${DB_SHARED_BUFFERS:-256MB}", "-c", "effective_cache_size=${DB_EFFECTIVE_CACHE_SIZE:-768MB}", "-c", "work_mem=8MB", "-c", "maintenance_work_mem=128MB"]
     ports: ["127.0.0.1:${DB_PORT:-5432}:5432"]
     volumes: ["pgdata:/var/lib/postgresql/data"]
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: "${DB_MEM_LIMIT:-1g}"
+    cpus: 1.0
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d leksuu"]
       interval: 5s
@@ -25,7 +42,15 @@ services:
 
   redis:
     image: redis:7-alpine
+    # Bounded memory with LRU eviction (cache semantics; the API does not
+    # store irreplaceable state in Redis) + AOF persistence on its own volume.
+    command: ["redis-server", "--maxmemory", "${REDIS_MAXMEMORY:-192mb}", "--maxmemory-policy", "allkeys-lru", "--appendonly", "yes"]
     ports: ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
+    volumes: ["redisdata:/data"]
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: "${REDIS_MEM_LIMIT:-256m}"
+    cpus: 0.5
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -46,7 +71,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # One-shot job: deliberately NOT unless-stopped, it must exit and stay exited.
     restart: "no"
+    logging: *default-logging
+    mem_limit: "${MIGRATE_MEM_LIMIT:-256m}"
+    cpus: 0.5
 
   api:
     build:
@@ -108,6 +137,17 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: "${API_MEM_LIMIT:-512m}"
+    cpus: 1.0
+    healthcheck:
+      # busybox wget ships with the alpine runtime image; /healthz is unauthenticated.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   # The worker is part of the default stack so imports are processed without
   # an extra profile switch. Each replica claims one durable PostgreSQL job.
@@ -164,9 +204,49 @@ services:
       api:
         condition: service_started
     restart: unless-stopped
+    logging: *default-logging
+    # Hardest cap on the box: ffmpeg/whisper/translation must never OOM api/db.
+    # If jobs start dying with OOM, raise MEDIA_WORKER_MEM_LIMIT (and host RAM),
+    # do not remove the cap.
+    mem_limit: "${MEDIA_WORKER_MEM_LIMIT:-3g}"
+    cpus: 2.0
+
+  # Offsite backup (opt-in): syncs a fresh pg_dump + the media volume to
+  # S3-compatible object storage (e.g. ArvanCloud). Disabled/no-op until
+  # BACKUP_S3_* are set. Enable with:
+  #   docker compose --profile backup up -d offsite-backup
+  # It then runs daily in a loop (BACKUP_INTERVAL_SECONDS). One-shot/manual:
+  #   docker compose --profile backup run --rm -e BACKUP_INTERVAL_SECONDS=0 offsite-backup
+  # See docs/offsite-backup.md for setup and restore instructions.
+  offsite-backup:
+    profiles: ["backup"]
+    build:
+      context: .
+      dockerfile: Dockerfile.backup
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/leksuu?sslmode=disable
+      BACKUP_S3_ENDPOINT: "${BACKUP_S3_ENDPOINT:-}"
+      BACKUP_S3_BUCKET: "${BACKUP_S3_BUCKET:-}"
+      BACKUP_S3_ACCESS_KEY: "${BACKUP_S3_ACCESS_KEY:-}"
+      BACKUP_S3_SECRET_KEY: "${BACKUP_S3_SECRET_KEY:-}"
+      BACKUP_S3_REGION: "${BACKUP_S3_REGION:-us-east-1}"
+      BACKUP_S3_PREFIX: "${BACKUP_S3_PREFIX:-leksuu}"
+      BACKUP_MEDIA_DIR: /data/media
+      BACKUP_INTERVAL_SECONDS: "${BACKUP_INTERVAL_SECONDS:-86400}"
+      BACKUP_KEEP_DAILY: "${BACKUP_KEEP_DAILY:-7}"
+      BACKUP_KEEP_WEEKLY: "${BACKUP_KEEP_WEEKLY:-4}"
+    volumes: ["mediadata:/data/media:ro"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    logging: *default-logging
+    mem_limit: "${BACKUP_MEM_LIMIT:-512m}"
+    cpus: 0.5
 
 volumes:
   pgdata:
+  redisdata:
   mediadata:
   database-backups:
   media-models:

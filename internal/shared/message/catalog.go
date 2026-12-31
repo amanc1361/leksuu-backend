@@ -517,6 +517,11 @@ var catalog = map[string]map[string]string{
 		LocaleFa:  "پرداخت کامل نشد.",
 		LocaleCkb: "پارەدان تەواو نەبوو.",
 	},
+	"pronunciation.audio_too_large": {
+		LocaleEn:  "The recording is too long. Please keep it under 30 seconds.",
+		LocaleFa:  "ضبط صدا بیش از حد طولانی است؛ لطفاً زیر ۳۰ ثانیه نگهش دار.",
+		LocaleCkb: "تۆمارکردنەکە زۆر درێژە؛ تکایە لە ٣٠ چرکە کەمتر بیهێڵەوە.",
+	},
 	"pronunciation.bad_output": {
 		LocaleEn:  "The pronunciation service returned an unexpected format.",
 		LocaleFa:  "سرویسِ تلفظ خروجیِ نامعتبر داد.",

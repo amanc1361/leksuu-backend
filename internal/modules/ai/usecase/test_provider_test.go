@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/leksuu/platform/internal/modules/ai/domain"
 	settingsdomain "github.com/leksuu/platform/internal/modules/settings/domain"
 	"github.com/leksuu/platform/internal/shared/providererr"
 )
@@ -18,8 +19,8 @@ func (s probeSettings) AISettings(context.Context) (settingsdomain.AISettings, e
 type probeFailingProvider struct{ err error }
 
 func (probeFailingProvider) Name() string { return "openai:test-model" }
-func (f probeFailingProvider) Complete(context.Context, string, string) (string, error) {
-	return "", f.err
+func (f probeFailingProvider) Complete(context.Context, string, string, int) (string, domain.TokenUsage, error) {
+	return "", domain.TokenUsage{}, f.err
 }
 
 func TestTestProviderStub(t *testing.T) {
@@ -61,7 +62,7 @@ func TestTestProviderSurfaces401(t *testing.T) {
 
 func TestTestProviderBadFeature(t *testing.T) {
 	svc := NewService(fakeProvider{out: "OK"})
-	if _, err := svc.TestProvider(context.Background(), "voice"); err == nil {
+	if _, err := svc.TestProvider(context.Background(), "bogus"); err == nil {
 		t.Fatal("expected error for unknown feature")
 	}
 }

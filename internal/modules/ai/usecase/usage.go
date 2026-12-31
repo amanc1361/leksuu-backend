@@ -83,16 +83,80 @@ func (s *Service) userLock(userID string) *sync.Mutex {
 	return &s.quotaLocks[h.Sum32()%uint32(len(s.quotaLocks))]
 }
 
+// reservation implements domain.Reservation against the usage ledger.
+// Release appends a compensating negative event; Settle appends a
+// settlement row (units 0) with provider/model, real token counts and the
+// cost delta vs the reserved estimate (delta 0 when usage is unreported or
+// unpriceable — the estimate stands). First of the two wins.
+type reservation struct {
+	svc      *Service
+	userID   string
+	feature  string
+	provider string
+	units    int
+	estimate int64 // micro-USD reserved
+	once     sync.Once
+}
+
+// Release undoes the reservation after a provider failure.
+func (r *reservation) Release() {
+	if r == nil || r.svc == nil {
+		return
+	}
+	r.once.Do(func() {
+		_ = r.svc.usage.Record(context.Background(), domain.UsageEvent{
+			UserID:          r.userID,
+			Feature:         r.feature,
+			Provider:        r.provider,
+			Units:           -r.units,
+			EstCostMicroUSD: -r.estimate,
+			CreatedAt:       r.svc.clock().UTC(),
+		})
+	})
+}
+
+// Settle records the real outcome of the call: answering provider/model
+// (provider falls back to the reserved name when empty), token counts, and
+// the cost adjustment vs the reserved estimate. Best-effort like all
+// ledger writes: a failure never fails the learner's request.
+func (r *reservation) Settle(_ context.Context, provider, model string, usage domain.TokenUsage) {
+	if r == nil || r.svc == nil {
+		return
+	}
+	r.once.Do(func() {
+		if provider == "" {
+			provider = r.provider
+		}
+		var delta int64
+		if actual, ok := usage.CostMicroUSD(r.feature); ok {
+			delta = actual - r.estimate
+		}
+		// Background context: the ledger row must land even if the
+		// learner's connection dropped after the provider answered.
+		_ = r.svc.usage.Record(context.Background(), domain.UsageEvent{
+			UserID:           r.userID,
+			Feature:          r.feature,
+			Provider:         provider,
+			Model:            model,
+			Units:            0,
+			EstCostMicroUSD:  delta,
+			PromptTokens:     usage.PromptTokens,
+			CompletionTokens: usage.CompletionTokens,
+			TotalTokens:      usage.TotalTokens,
+			CreatedAt:        r.svc.clock().UTC(),
+		})
+	})
+}
+
 // ReserveQuota atomically (per user, per process) checks the caps and
-// records the usage event BEFORE the billable provider call, so concurrent
-// requests cannot all pass the check and overshoot. The returned release
-// function must be called if the provider call fails: it appends a
-// compensating negative event. On success, do nothing — the reservation is
-// the ledger entry. Without a ledger wired, caps do not apply.
-func (s *Service) ReserveQuota(ctx context.Context, userID, tier, feature, provider string, units int) (release func(), err error) {
-	release = func() {}
+// records the usage event (flat unit estimate) BEFORE the billable provider
+// call, so concurrent requests cannot all pass the check and overshoot. The
+// caller must then Settle the reservation with the provider's reported
+// usage, or Release it if the call failed before consuming anything.
+// Without a ledger wired, caps do not apply and the reservation is a no-op.
+func (s *Service) ReserveQuota(ctx context.Context, userID, tier, feature, provider string, units int) (domain.Reservation, error) {
 	if s.usage == nil || userID == "" {
-		return release, nil
+		return domain.NoopReservation{}, nil
 	}
 	if units <= 0 {
 		units = 1
@@ -101,23 +165,17 @@ func (s *Service) ReserveQuota(ctx context.Context, userID, tier, feature, provi
 	mu.Lock()
 	defer mu.Unlock()
 	if err := s.CheckQuota(ctx, userID, tier, feature); err != nil {
-		return release, err
+		return domain.NoopReservation{}, err
 	}
 	s.RecordUsage(ctx, userID, feature, provider, units)
-	var once sync.Once
-	release = func() {
-		once.Do(func() {
-			_ = s.usage.Record(context.Background(), domain.UsageEvent{
-				UserID:          userID,
-				Feature:         feature,
-				Provider:        provider,
-				Units:           -units,
-				EstCostMicroUSD: -featureCostMicroUSD(feature) * int64(units),
-				CreatedAt:       s.clock().UTC(),
-			})
-		})
-	}
-	return release, nil
+	return &reservation{
+		svc:      s,
+		userID:   userID,
+		feature:  feature,
+		provider: provider,
+		units:    units,
+		estimate: featureCostMicroUSD(feature) * int64(units),
+	}, nil
 }
 
 // RecordUsage appends one billable call to the ledger (best-effort: a
@@ -163,27 +221,53 @@ type VoiceConfigView struct {
 	SessionMaxMin     int    `json:"session_max_min"`
 	IdleTimeoutSec    int    `json:"idle_timeout_sec"`
 	RemainingMinMonth int    `json:"remaining_min_month"`
+	RemainingMinDay   int    `json:"remaining_min_day"`
 }
 
-// VoiceConfig resolves live voice settings plus the user's remaining
-// monthly voice minutes for their tier.
+// VoiceConfig resolves live voice settings (model with provider default
+// applied) plus the user's remaining voice minutes for their tier.
 func (s *Service) VoiceConfig(ctx context.Context, userID, tier string) VoiceConfigView {
 	cfg := s.aiConfig(ctx)
-	remaining := cfg.Caps.ForTier(tier).VoiceMonthlyMin
+	caps := cfg.Caps.ForTier(tier)
+	remainingMonth := caps.VoiceMonthlyMin
+	remainingDay := caps.VoiceDailyMin
 	if s.usage != nil && userID != "" {
 		if month, err := s.usage.TotalsSince(ctx, userID, monthStartUTC(s.clock())); err == nil {
-			remaining -= month.Units[domain.FeatureVoice]
+			remainingMonth -= month.Units[domain.FeatureVoice]
+		}
+		if day, err := s.usage.TotalsSince(ctx, userID, dayStartUTC(s.clock())); err == nil {
+			remainingDay -= day.Units[domain.FeatureVoice]
 		}
 	}
-	if remaining < 0 {
-		remaining = 0
+	if remainingMonth < 0 {
+		remainingMonth = 0
 	}
+	if remainingDay < 0 {
+		remainingDay = 0
+	}
+	_, keyOK := cfg.VoiceAPIKey()
 	return VoiceConfigView{
-		Enabled:           cfg.Enabled && cfg.Voice.Enabled,
+		// Enabled only when a session could actually start: switched on
+		// AND a provider key resolves, so the frontend never offers a
+		// button that can only fail with provider_error.
+		Enabled:           cfg.Enabled && cfg.Voice.Enabled && keyOK,
 		Provider:          cfg.Voice.Provider,
-		Model:             cfg.Voice.Model,
+		Model:             cfg.VoiceModel(),
 		SessionMaxMin:     cfg.Voice.SessionMaxMin,
 		IdleTimeoutSec:    cfg.Voice.IdleTimeoutSec,
-		RemainingMinMonth: remaining,
+		RemainingMinMonth: remainingMonth,
+		RemainingMinDay:   remainingDay,
 	}
+}
+
+// SplitProviderName splits a provider's Name() ("openai:gpt-5.2",
+// "gemini:gemini-3.8-flash", "stub", "azure") into provider and model for
+// the ledger's separate columns.
+func SplitProviderName(name string) (provider, model string) {
+	for i := 0; i < len(name); i++ {
+		if name[i] == ':' {
+			return name[:i], name[i+1:]
+		}
+	}
+	return name, ""
 }

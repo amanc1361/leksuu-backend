@@ -173,7 +173,9 @@ func (r *PostgresUserRepo) ListUsers(ctx context.Context, query, role, subMode s
 		subscriberIDs = []string{}
 	}
 	// Build a filtered base with optional text + role + subscription predicates.
-	base := `FROM users u WHERE ($1='' OR u.email ILIKE '%'||$1||'%' OR u.display_name ILIKE '%'||$1||'%')
+	// email::text (not citext) so the pg_trgm index of migration 0071 can
+	// serve this ILIKE; text ILIKE is the same case-insensitive match.
+	base := `FROM users u WHERE ($1='' OR u.email::text ILIKE '%'||$1||'%' OR u.display_name ILIKE '%'||$1||'%')
 	         AND ($2='' OR EXISTS (SELECT 1 FROM user_roles ur JOIN roles rr ON rr.id=ur.role_id WHERE ur.user_id=u.id AND rr.name=$2))
 	         AND ($3='' OR ($3='in' AND u.id = ANY($4)) OR ($3='notin' AND NOT (u.id = ANY($4))))`
 	var total int

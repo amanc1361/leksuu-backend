@@ -28,16 +28,16 @@ func TestReserveQuotaConcurrentAndRelease(t *testing.T) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	granted := 0
-	var releases []func()
+	var releases []domain.Reservation
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			release, err := svc.ReserveQuota(ctx, "u1", "free", domain.FeatureChat, "stub", 1)
+			res, err := svc.ReserveQuota(ctx, "u1", "free", domain.FeatureChat, "stub", 1)
 			if err == nil {
 				mu.Lock()
 				granted++
-				releases = append(releases, release)
+				releases = append(releases, res)
 				mu.Unlock()
 			} else if !errors.Is(err, ErrQuotaExceeded) {
 				t.Errorf("unexpected error: %v", err)
@@ -49,8 +49,8 @@ func TestReserveQuotaConcurrentAndRelease(t *testing.T) {
 		t.Fatalf("cap 5 but %d concurrent reservations granted", granted)
 	}
 	// Releasing one (provider failure) frees exactly one unit.
-	releases[0]()
-	releases[0]() // idempotent
+	releases[0].Release()
+	releases[0].Release() // idempotent
 	if _, err := svc.ReserveQuota(ctx, "u1", "free", domain.FeatureChat, "stub", 1); err != nil {
 		t.Fatalf("released unit not reusable: %v", err)
 	}

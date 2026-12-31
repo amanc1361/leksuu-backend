@@ -212,18 +212,14 @@ func NewService(repo domain.Repository, clock func() time.Time) *Service {
 
 func (s *Service) now() time.Time { return s.clock().UTC() }
 
-func (s *Service) ListTutors(ctx context.Context, lang string) ([]domain.Tutor, error) {
-	all, err := s.repo.ListTutors(ctx, strings.ToLower(strings.TrimSpace(lang)))
+// ListTutors returns one page of approved tutors (the public catalogue),
+// optionally filtered by taught language.
+func (s *Service) ListTutors(ctx context.Context, lang string, limit, offset int) ([]domain.Tutor, error) {
+	page, err := s.repo.ListTutors(ctx, strings.ToLower(strings.TrimSpace(lang)), domain.StatusApproved, limit, offset)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]domain.Tutor, 0, len(all))
-	for _, t := range all {
-		if t.Status == domain.StatusApproved {
-			out = append(out, t)
-		}
-	}
-	return s.withPrices(ctx, out), nil
+	return s.withPrices(ctx, page), nil
 }
 
 // TutorDetail bundles a tutor with their upcoming free slots.
@@ -737,9 +733,9 @@ type AdminTutorView struct {
 	LinkedUserName string `json:"linked_user_name,omitempty"`
 }
 
-// AdminList returns all tutors with their linked-user name (admin).
-func (s *Service) AdminList(ctx context.Context) ([]AdminTutorView, error) {
-	ts, err := s.repo.ListTutors(ctx, "")
+// AdminList returns one page of tutors with their linked-user name (admin).
+func (s *Service) AdminList(ctx context.Context, limit, offset int) ([]AdminTutorView, error) {
+	ts, err := s.repo.ListTutors(ctx, "", "", limit, offset)
 	if err != nil {
 		return nil, err
 	}

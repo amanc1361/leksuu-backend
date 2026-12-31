@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/leksuu/platform/internal/modules/recording/domain"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 // MemoryRepo is the in-memory recording store (dev/tests).
@@ -65,6 +66,18 @@ func (r *MemoryRepo) ListAll(_ context.Context) ([]domain.Recording, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
+}
+
+func (r *MemoryRepo) ListPage(ctx context.Context, limit, offset int) ([]domain.Recording, int, int64, error) {
+	all, err := r.ListAll(ctx)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	var totalBytes int64
+	for _, rec := range all {
+		totalBytes += rec.SizeBytes
+	}
+	return paging.Slice(all, limit, offset), len(all), totalBytes, nil
 }
 
 func (r *MemoryRepo) Delete(_ context.Context, id string) error {

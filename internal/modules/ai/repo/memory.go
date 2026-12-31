@@ -21,9 +21,8 @@ func (r *MemoryUsageRepo) Record(_ context.Context, e domain.UsageEvent) error {
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now().UTC()
 	}
-	if e.Units == 0 {
-		e.Units = 1
-	}
+	// Units is stored as given: reservations >= 1, settlements 0
+	// (tokens + cost delta only), releases negative.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, e)
@@ -38,7 +37,7 @@ func (r *MemoryUsageRepo) TotalsSince(_ context.Context, userID string, since ti
 		if e.UserID != userID || e.CreatedAt.Before(since) {
 			continue
 		}
-		out.Counts[e.Feature] += e.Units // units==1 per call; negative = released reservation
+		out.Counts[e.Feature] += e.Units // units==1 per call; 0 = settlement, negative = released reservation
 		out.Units[e.Feature] += e.Units
 		out.EstCostMicroUSD += e.EstCostMicroUSD
 	}
@@ -61,10 +60,22 @@ func (r *MemoryUsageRepo) TotalsByFeature(_ context.Context, since time.Time) ([
 		t.Count += int64(e.Units)
 		t.Units += int64(e.Units)
 		t.EstCostMicroUSD += e.EstCostMicroUSD
+		t.PromptTokens += int64(e.PromptTokens)
+		t.CompletionTokens += int64(e.CompletionTokens)
+		t.TotalTokens += int64(e.TotalTokens)
 	}
 	out := make([]domain.FeatureTotals, 0, len(by))
 	for _, t := range by {
 		out = append(out, *t)
 	}
 	return out, nil
+}
+
+// Events returns a copy of the recorded events (dev / tests / debugging).
+func (r *MemoryUsageRepo) Events() []domain.UsageEvent {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]domain.UsageEvent, len(r.events))
+	copy(out, r.events)
+	return out
 }

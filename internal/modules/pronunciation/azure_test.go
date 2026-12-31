@@ -67,7 +67,7 @@ func TestAzureScorerRequest(t *testing.T) {
 	defer server.Close()
 
 	scorer := azureScorer{key: "k", region: "westeurope", englishAccent: "en-GB", client: server.Client(), endpoint: server.URL}
-	a, err := scorer.Score(context.Background(), domain.ScoreInput{
+	a, _, err := scorer.Score(context.Background(), domain.ScoreInput{
 		Expected: "I go to school", Lang: "en", Audio: []byte{1, 2, 3},
 	})
 	if err != nil {

@@ -1,2 +1,16 @@
 # The localization service has its own Docker build context and runtime.
 services/localization-agent/
+# VCS / CI / editor noise
+.git
+.github
+.DS_Store
+# Local data and generated output must never enter the build context
+# (slow context upload, cache busts, and stale artifacts in the image).
+media-data/
+reports/
+# Secrets and local env files
+.env
+.env.*
+!.env.production.example
+!.env.staging.example
+*.log

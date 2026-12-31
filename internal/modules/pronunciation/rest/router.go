@@ -3,6 +3,8 @@ package rest
 import (
 	"context"
 	"net/http"
+
+	aidomain "github.com/leksuu/platform/internal/modules/ai/domain"
 )
 
 type Guard interface {
@@ -15,11 +17,12 @@ type Premium interface {
 	RequirePremium(ctx context.Context, userID string) error
 }
 
-// Quota enforces and records per-user AI caps (the ai service satisfies it).
+// Quota enforces and records per-user AI caps (the ai service satisfies
+// it). ReserveQuota checks caps and records usage atomically, before the
+// billable provider call; the returned reservation is then Settled with
+// the real token usage or Released when scoring consumed nothing.
 type Quota interface {
-	// ReserveQuota checks caps and records usage atomically; release undoes
-	// the reservation when scoring fails.
-	ReserveQuota(ctx context.Context, userID, tier, feature, provider string, units int) (release func(), err error)
+	ReserveQuota(ctx context.Context, userID, tier, feature, provider string, units int) (aidomain.Reservation, error)
 }
 
 func (h *Handler) Mount(mux *http.ServeMux, prefix string, guard Guard) {

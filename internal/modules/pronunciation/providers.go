@@ -10,6 +10,7 @@ import (
 	neturl "net/url"
 	"strings"
 
+	aidomain "github.com/leksuu/platform/internal/modules/ai/domain"
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
 	"github.com/leksuu/platform/internal/shared/providererr"
@@ -22,7 +23,7 @@ type stubScorer struct{}
 
 func (stubScorer) Name() string { return "stub" }
 
-func (stubScorer) Score(_ context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
+func (stubScorer) Score(_ context.Context, in domain.ScoreInput) (*domain.Assessment, aidomain.TokenUsage, error) {
 	words := strings.Fields(in.Expected)
 	out := make([]domain.WordScore, 0, len(words))
 	sum := 0
@@ -35,7 +36,7 @@ func (stubScorer) Score(_ context.Context, in domain.ScoreInput) (*domain.Assess
 	if len(out) > 0 {
 		overall = sum / len(out)
 	}
-	return &domain.Assessment{Overall: overall, Transcript: in.Expected, Words: out}, nil
+	return &domain.Assessment{Overall: overall, Transcript: in.Expected, Words: out}, aidomain.TokenUsage{}, nil
 }
 
 // stableScore maps a word to a deterministic value in 65..99.
@@ -60,12 +61,13 @@ type httpScorer struct {
 
 func (p httpScorer) Name() string { return "http" }
 
-func (p httpScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
+func (p httpScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, aidomain.TokenUsage, error) {
 	a, err := p.score(ctx, in)
 	if err != nil {
 		providererr.Log(ctx, "pron", "http", "", err)
 	}
-	return a, err
+	// Self-hosted scoring service: no provider token usage to report.
+	return a, aidomain.TokenUsage{}, err
 }
 
 func (p httpScorer) score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {

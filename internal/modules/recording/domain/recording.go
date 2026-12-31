@@ -34,7 +34,12 @@ type Repository interface {
 	Get(ctx context.Context, id string) (*Recording, error)
 	Update(ctx context.Context, r *Recording) error
 	ListByClass(ctx context.Context, classID string) ([]Recording, error)
+	// ListAll returns every recording; retention purge needs the full set.
+	// Admin listing uses ListPage instead.
 	ListAll(ctx context.Context) ([]Recording, error)
+	// ListPage returns one page (newest first) plus the global totals, so
+	// the admin storage view stays accurate without loading every row.
+	ListPage(ctx context.Context, limit, offset int) (page []Recording, total int, totalBytes int64, err error)
 	Delete(ctx context.Context, id string) error
 }
 

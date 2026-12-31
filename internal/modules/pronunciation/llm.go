@@ -11,6 +11,7 @@ import (
 	neturl "net/url"
 	"strings"
 
+	aidomain "github.com/leksuu/platform/internal/modules/ai/domain"
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
 	"github.com/leksuu/platform/internal/shared/providererr"
@@ -87,21 +88,25 @@ func pronLanguageName(lang string) string {
 	}
 }
 
-func (p llmScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
-	a, err := p.score(ctx, in)
+func (p llmScorer) Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, aidomain.TokenUsage, error) {
+	a, usage, err := p.score(ctx, in)
 	if err != nil {
 		providererr.Log(ctx, "pron", p.provider, p.model, err)
 	}
-	return a, err
+	return a, usage, err
 }
 
-func (p llmScorer) score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error) {
+// maxTokensPron caps the assessment JSON output; a runaway reply is billed
+// in full (audit-infra #12).
+const maxTokensPron = 800
+
+func (p llmScorer) score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, aidomain.TokenUsage, error) {
 	if !p.Available() {
-		return nil, apperr.New("pronunciation.unavailable", apperr.KindConflict)
+		return nil, aidomain.TokenUsage{}, apperr.New("pronunciation.unavailable", apperr.KindConflict)
 	}
 	url := strings.TrimRight(p.baseURL, "/") + "/chat/completions"
 	if u, err := neturl.Parse(url); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, apperr.ErrBadRequest
+		return nil, aidomain.TokenUsage{}, apperr.ErrBadRequest
 	}
 	userText := fmt.Sprintf(
 		"Target language: %s. Expected phrase: %q. Listen to the recording, transcribe what the learner actually said, "+
@@ -110,6 +115,10 @@ func (p llmScorer) score(ctx context.Context, in domain.ScoreInput) (*domain.Ass
 	payload := map[string]any{
 		"model":       p.model,
 		"temperature": 0,
+		// OpenAI's current models reject "max_tokens" (they require
+		// "max_completion_tokens"); Gemini's OpenAI-compatible endpoint
+		// accepts "max_tokens".
+		maxTokensField(p.provider): maxTokensPron,
 		"messages": []map[string]any{
 			{"role": "system", "content": llmPronSystemPrompt},
 			{"role": "user", "content": []map[string]any{
@@ -124,20 +133,23 @@ func (p llmScorer) score(ctx context.Context, in domain.ScoreInput) (*domain.Ass
 	b, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
 	if err != nil {
-		return nil, err
+		return nil, aidomain.TokenUsage{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.apiKey)
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, providererr.Wrap(err)
+		return nil, aidomain.TokenUsage{}, providererr.Wrap(err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 400 {
-		return nil, providererr.HTTP(resp.StatusCode, data, p.apiKey)
+		return nil, aidomain.TokenUsage{}, providererr.HTTP(resp.StatusCode, data, p.apiKey)
 	}
-	return parseLLMAssessment(data)
+	a, err := parseLLMAssessment(data)
+	// Usage is returned even when the assessment is unusable: the tokens
+	// were billed either way.
+	return a, aidomain.ParseTokenUsage(data), err
 }
 
 // parseLLMAssessment extracts the model's JSON assessment from a
@@ -171,4 +183,13 @@ func parseLLMAssessment(data []byte) (*domain.Assessment, error) {
 		return nil, apperr.New("pronunciation.bad_output", apperr.KindValidation)
 	}
 	return &a, nil
+}
+
+// maxTokensField picks the output-cap field name the provider accepts
+// (see the ai module's host-based equivalent).
+func maxTokensField(provider string) string {
+	if provider == "openai" {
+		return "max_completion_tokens"
+	}
+	return "max_tokens"
 }

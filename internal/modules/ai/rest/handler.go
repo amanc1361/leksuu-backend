@@ -11,6 +11,7 @@ import (
 
 	"github.com/leksuu/platform/internal/modules/ai/domain"
 	"github.com/leksuu/platform/internal/modules/ai/usecase"
+	"github.com/leksuu/platform/internal/modules/ai/voice"
 	"github.com/leksuu/platform/internal/shared/apperr"
 	"github.com/leksuu/platform/internal/shared/web"
 )
@@ -18,6 +19,11 @@ import (
 type Handler struct {
 	svc     *usecase.Service
 	premium Premium
+	tokens  TokenParser
+	// voiceDial opens a provider session (nil = voice.Dial) and
+	// voicePlanHook may adjust a prepared plan; both are test seams.
+	voiceDial     func(ctx context.Context, cfg voice.Config, params voice.Params) (voice.Session, error)
+	voicePlanHook func(plan *usecase.VoicePlan)
 }
 
 func NewHandler(svc *usecase.Service) *Handler { return &Handler{svc: svc} }
@@ -52,15 +58,29 @@ func (h *Handler) caller(r *http.Request) (string, string, bool) {
 }
 
 // reserveQuota atomically checks caps and records the usage event before
-// the billable call; call release() if the provider call fails. Writes the
-// error and returns ok=false when the caller is at/over a cap.
-func (h *Handler) reserveQuota(w http.ResponseWriter, r *http.Request, userID, tier, feature string) (release func(), ok bool) {
-	release, err := h.svc.ReserveQuota(r.Context(), userID, tier, feature, "", 1)
+// the billable call. The caller must Settle the reservation with the
+// provider's reported usage, or Release it when the call failed before
+// consuming anything. Writes the error and returns ok=false when the
+// caller is at/over a cap.
+func (h *Handler) reserveQuota(w http.ResponseWriter, r *http.Request, userID, tier, feature string) (res domain.Reservation, ok bool) {
+	res, err := h.svc.ReserveQuota(r.Context(), userID, tier, feature, "", 1)
 	if err != nil {
 		web.Error(w, r, err)
-		return func() {}, false
+		return domain.NoopReservation{}, false
 	}
-	return release, true
+	return res, true
+}
+
+// settleOrRelease closes a reservation after a provider call: reported
+// usage settles (tokens billed even if the output was unusable); no usage
+// plus an error releases the reservation back to the user's caps.
+func settleOrRelease(r *http.Request, res domain.Reservation, provider string, usage domain.TokenUsage, err error) {
+	if err != nil && !usage.Reported {
+		res.Release()
+		return
+	}
+	prov, model := usecase.SplitProviderName(provider)
+	res.Settle(r.Context(), prov, model, usage)
 }
 
 type Guard interface {
@@ -78,6 +98,9 @@ func (h *Handler) Mount(mux *http.ServeMux, prefix string, guard Guard) {
 	mux.Handle("POST "+prefix+"/ai/writing", guard.Require(http.HandlerFunc(h.Writing)))
 	mux.Handle("POST "+prefix+"/ai/chat", guard.Require(http.HandlerFunc(h.Chat)))
 	mux.Handle("GET "+prefix+"/ai/voice/config", guard.Require(http.HandlerFunc(h.VoiceConfig)))
+	// Live voice relay: authenticated inside via single-use ws-ticket
+	// (browsers cannot set Authorization on a WS handshake).
+	mux.Handle("GET "+prefix+"/ai/voice/ws", http.HandlerFunc(h.VoiceWS))
 	mux.Handle("POST "+prefix+"/admin/ai/test", guard.RequireRole(roleAdmin, http.HandlerFunc(h.AdminTest)))
 	mux.Handle("GET "+prefix+"/admin/ai/usage", guard.RequireRole(roleAdmin, http.HandlerFunc(h.AdminUsage)))
 }
@@ -149,7 +172,7 @@ func (h *Handler) Writing(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, apperr.ErrInternal)
 		return
 	}
-	release, ok := h.reserveQuota(w, r, userID, tier, domain.FeatureWriting)
+	res, ok := h.reserveQuota(w, r, userID, tier, domain.FeatureWriting)
 	if !ok {
 		return
 	}
@@ -160,15 +183,15 @@ func (h *Handler) Writing(w http.ResponseWriter, r *http.Request) {
 		Level      string `json:"level"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
-		release()
+		res.Release()
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
-	fb, provider, err := h.svc.WritingFeedback(r.Context(), domain.WritingInput{
+	fb, provider, usage, err := h.svc.WritingFeedback(r.Context(), domain.WritingInput{
 		Text: in.Text, TargetLang: in.TargetLang, NativeLang: in.NativeLang, Level: in.Level,
 	})
+	settleOrRelease(r, res, provider, usage, err)
 	if err != nil {
-		release()
 		web.Error(w, r, err)
 		return
 	}
@@ -181,7 +204,7 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, r, apperr.ErrInternal)
 		return
 	}
-	release, ok := h.reserveQuota(w, r, userID, tier, domain.FeatureChat)
+	res, ok := h.reserveQuota(w, r, userID, tier, domain.FeatureChat)
 	if !ok {
 		return
 	}
@@ -193,23 +216,22 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 		Scenario   *domain.ChatScenario `json:"scenario"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
-		release()
+		res.Release()
 		web.Error(w, r, apperr.ErrBadRequest)
 		return
 	}
-	rep, provider, err := h.svc.Chat(r.Context(), domain.ChatInput{
+	rep, provider, usage, err := h.svc.Chat(r.Context(), domain.ChatInput{
 		Messages: in.Messages, TargetLang: in.TargetLang, NativeLang: in.NativeLang, Level: in.Level, Scenario: in.Scenario,
 	})
+	settleOrRelease(r, res, provider, usage, err)
 	if err != nil {
-		release()
 		web.Error(w, r, err)
 		return
 	}
 	web.JSON(w, http.StatusOK, map[string]any{"reply": rep, "provider": provider})
 }
 
-// VoiceConfig returns live voice settings and remaining monthly minutes.
-// (The live voice relay itself is not implemented yet.)
+// VoiceConfig returns live voice settings and remaining voice minutes.
 func (h *Handler) VoiceConfig(w http.ResponseWriter, r *http.Request) {
 	userID, tier, ok := h.caller(r)
 	if !ok {

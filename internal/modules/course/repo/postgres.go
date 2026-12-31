@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/leksuu/platform/internal/modules/course/domain"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 // --- courses / lessons / items / exercises ---
@@ -22,14 +23,17 @@ func NewPostgresCourseRepo(pool *pgxpool.Pool) *PostgresCourseRepo {
 	return &PostgresCourseRepo{pool: pool}
 }
 
-func (r *PostgresCourseRepo) ListCourses(ctx context.Context, language, cefr string) ([]domain.Course, error) {
+func (r *PostgresCourseRepo) ListCourses(ctx context.Context, language, cefr string, languages []string, limit, offset int) ([]domain.Course, error) {
+	limit, offset = paging.Normalize(limit, offset)
 	rows, err := r.pool.Query(ctx,
 		`SELECT id, language, cefr_level, title, coalesce(description,''), coalesce(image_url,''), version, published, coalesce(source_id,'')
 		   FROM courses
 		  WHERE published
 		    AND ($1 = '' OR language = $1)
 		    AND ($2 = '' OR cefr_level = $2)
-		  ORDER BY language, cefr_level, title`, language, cefr)
+		    AND ($3::text[] IS NULL OR language = ANY($3::text[]))
+		  ORDER BY language, cefr_level, title
+		  LIMIT $4 OFFSET $5`, language, cefr, languages, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +121,80 @@ func (r *PostgresCourseRepo) Exercises(ctx context.Context, itemID string) ([]do
 	rows, err := r.pool.Query(ctx,
 		`SELECT id, lesson_item_id, type, prompt, answer_key, difficulty
 		   FROM exercises WHERE lesson_item_id=$1 ORDER BY id`, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Exercise
+	for rows.Next() {
+		var e domain.Exercise
+		if err := rows.Scan(&e.ID, &e.LessonItemID, &e.Type, &e.Prompt, &e.AnswerKey, &e.Difficulty); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ItemsForLessons fetches the items of many lessons in one query.
+func (r *PostgresCourseRepo) ItemsForLessons(ctx context.Context, lessonIDs []string) ([]domain.LessonItem, error) {
+	if len(lessonIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT id, lesson_id, position, kind, ref_id, payload, media_key, COALESCE(source_ref,'')
+		   FROM lesson_items WHERE lesson_id = ANY($1) ORDER BY lesson_id, position`, lessonIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.LessonItem
+	for rows.Next() {
+		var it domain.LessonItem
+		if err := rows.Scan(&it.ID, &it.LessonID, &it.Position, &it.Kind, &it.RefID, &it.Payload, &it.MediaKey, &it.SourceRef); err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// ExercisesForItems fetches the exercises of many items in one query.
+func (r *PostgresCourseRepo) ExercisesForItems(ctx context.Context, itemIDs []string) ([]domain.Exercise, error) {
+	if len(itemIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT id, lesson_item_id, type, prompt, answer_key, difficulty
+		   FROM exercises WHERE lesson_item_id = ANY($1) ORDER BY lesson_item_id, id`, itemIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Exercise
+	for rows.Next() {
+		var e domain.Exercise
+		if err := rows.Scan(&e.ID, &e.LessonItemID, &e.Type, &e.Prompt, &e.AnswerKey, &e.Difficulty); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// SampleExercisesForLessons draws up to n exercises at random from the given
+// lessons in SQL (ORDER BY random() LIMIT n over the join), instead of
+// transferring every exercise of every accessible lesson to shuffle here.
+func (r *PostgresCourseRepo) SampleExercisesForLessons(ctx context.Context, lessonIDs []string, n int) ([]domain.Exercise, error) {
+	if len(lessonIDs) == 0 || n <= 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT e.id, e.lesson_item_id, e.type, e.prompt, e.answer_key, e.difficulty
+		   FROM exercises e
+		   JOIN lesson_items li ON li.id = e.lesson_item_id
+		  WHERE li.lesson_id = ANY($1)
+		  ORDER BY random() LIMIT $2`, lessonIDs, n)
 	if err != nil {
 		return nil, err
 	}
@@ -848,8 +926,11 @@ func (r *PostgresCourseRepo) DeleteAccessRule(ctx context.Context, entityType, e
 	return err
 }
 
-func (r *PostgresCourseRepo) ListAccessRules(ctx context.Context) ([]domain.AccessRule, error) {
-	rows, err := r.pool.Query(ctx, `SELECT entity_type, entity_id, requirement FROM access_rules`)
+func (r *PostgresCourseRepo) ListAccessRules(ctx context.Context, limit, offset int) ([]domain.AccessRule, error) {
+	limit, offset = paging.Normalize(limit, offset)
+	rows, err := r.pool.Query(ctx,
+		`SELECT entity_type, entity_id, requirement FROM access_rules
+		  ORDER BY entity_type, entity_id LIMIT $1 OFFSET $2`, limit, offset)
 	if err != nil {
 		return nil, err
 	}

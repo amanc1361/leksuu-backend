@@ -156,9 +156,16 @@ func (s *Service) ListForClass(ctx context.Context, classID, userID string) ([]d
 	return out, nil
 }
 
-// ListAll returns every recording (admin storage management).
+// ListAll returns every recording. Retention purge and tests use it; the
+// admin endpoint pages through ListPage so it never loads the whole table.
 func (s *Service) ListAll(ctx context.Context) ([]domain.Recording, error) {
 	return s.repo.ListAll(ctx)
+}
+
+// ListPage returns one page of recordings (newest first) with the global
+// count and stored bytes, for the admin storage view.
+func (s *Service) ListPage(ctx context.Context, limit, offset int) ([]domain.Recording, int, int64, error) {
+	return s.repo.ListPage(ctx, limit, offset)
 }
 
 // DeleteRecording removes a recording's stored object, its temp part file, and

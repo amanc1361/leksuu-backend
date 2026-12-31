@@ -60,3 +60,12 @@ type Repository interface {
 	// best-score cutoff that counts a line as mastered.
 	Summary(ctx context.Context, userID string, masteredThreshold int) (Summary, error)
 }
+
+// Server-side recording caps (audit-infra #12): a pronunciation phrase is a
+// few seconds; anything longer only bounds the audio-model bill. Recordings
+// over MaxAudioBytes, or WAV recordings longer than MaxAudioSeconds, are
+// rejected before any provider call (and before quota is reserved).
+const (
+	MaxAudioBytes   = 2 << 20 // 2 MiB
+	MaxAudioSeconds = 30
+)

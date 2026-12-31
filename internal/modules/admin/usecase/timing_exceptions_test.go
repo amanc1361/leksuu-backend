@@ -40,7 +40,7 @@ func TestTimingExceptionQueueIngestIsGuardedAndIdempotent(t *testing.T) {
 	if err != nil || added != 0 {
 		t.Fatalf("retry: %d %v", added, err)
 	}
-	records, err := svc.TimingExceptionQueue(ctx)
+	records, err := svc.TimingExceptionQueue(ctx, 0, 0)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("queue: %d %v", len(records), err)
 	}

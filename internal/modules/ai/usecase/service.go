@@ -13,16 +13,34 @@ import (
 	"time"
 
 	"github.com/leksuu/platform/internal/modules/ai/domain"
+	"github.com/leksuu/platform/internal/modules/ai/voice"
 	settingsdomain "github.com/leksuu/platform/internal/modules/settings/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
 	"github.com/leksuu/platform/internal/shared/providererr"
 )
 
-// Provider performs a single chat-style completion. Name identifies the backend.
+// Provider performs a single chat-style completion. Name identifies the
+// backend. maxTokens caps the billed output (<= 0 = provider default);
+// the returned TokenUsage is the provider-reported consumption
+// (Reported=false when the endpoint returned no usage block).
 type Provider interface {
 	Name() string
-	Complete(ctx context.Context, system, user string) (string, error)
+	Complete(ctx context.Context, system, user string, maxTokens int) (string, domain.TokenUsage, error)
 }
+
+// Output caps per feature (audit-infra #12): a runaway reply is billed in
+// full, so every completion carries a ceiling. Chat replies are one or two
+// short sentences plus brief correction; writing feedback is a JSON object
+// with a handful of issues. Admin authoring gets more room; translation of
+// a word/phrase needs almost none. Internal constants — the admin contract
+// (settings) is unchanged.
+const (
+	maxTokensChat      = 800
+	maxTokensWriting   = 1200
+	maxTokensDraft     = 2000
+	maxTokensVocab     = 1500
+	maxTokensTranslate = 200
+)
 
 // SettingsProvider supplies the live admin-managed AI configuration. The
 // settings module's service satisfies it.
@@ -52,6 +70,13 @@ type Service struct {
 	// quotaLocks serialize quota check+reserve per user (striped by user id
 	// hash) so concurrent requests cannot overshoot a cap. Per-process only.
 	quotaLocks [64]sync.Mutex
+	// voiceActive is the one-live-voice-session-per-user registry
+	// (in-process; a second process would need a shared lock).
+	voiceMu     sync.Mutex
+	voiceActive map[string]struct{}
+	// voiceDial opens a provider session; a field so tests can substitute
+	// a fake provider. Nil means voice.Dial.
+	voiceDial func(ctx context.Context, cfg voice.Config, params voice.Params) (voice.Session, error)
 }
 
 func NewService(p Provider) *Service { return &Service{provider: p, clock: time.Now} }
@@ -90,25 +115,26 @@ func (s *Service) buildProvider(cfg settingsdomain.AIProviderConfig, temperature
 
 // complete runs one completion on the feature provider, retrying once on the
 // configured fallback when it differs and the primary fails. Returns the raw
-// output and the name of the provider that actually answered.
-func (s *Service) complete(ctx context.Context, cfg settingsdomain.AISettings, featureName string, feature settingsdomain.AIProviderConfig, system, user string) (string, string, error) {
+// output, the name of the provider that actually answered, and its reported
+// token usage (zero when the answering provider reported none).
+func (s *Service) complete(ctx context.Context, cfg settingsdomain.AISettings, featureName string, feature settingsdomain.AIProviderConfig, system, user string, maxTokens int) (string, string, domain.TokenUsage, error) {
 	primary := s.buildProvider(feature, cfg.Temperature, cfg.ProxyURL)
-	raw, err := primary.Complete(ctx, system, user)
+	raw, usage, err := primary.Complete(ctx, system, user, maxTokens)
 	if err == nil {
-		return raw, primary.Name(), nil
+		return raw, primary.Name(), usage, nil
 	}
 	providererr.Log(ctx, featureName, feature.Provider, feature.Model, err)
 	if cfg.Fallback != feature {
 		fb := s.buildProvider(cfg.Fallback, cfg.Temperature, cfg.ProxyURL)
 		if fb.Name() != primary.Name() {
-			raw2, err2 := fb.Complete(ctx, system, user)
+			raw2, usage2, err2 := fb.Complete(ctx, system, user, maxTokens)
 			if err2 == nil {
-				return raw2, fb.Name(), nil
+				return raw2, fb.Name(), usage2, nil
 			}
 			providererr.Log(ctx, featureName+"-fallback", cfg.Fallback.Provider, cfg.Fallback.Model, err2)
 		}
 	}
-	return "", primary.Name(), err
+	return "", primary.Name(), domain.TokenUsage{}, err
 }
 
 const systemPrompt = `You are a language-learning content author. ` +
@@ -136,7 +162,7 @@ func (s *Service) Translate(ctx context.Context, in domain.TranslateInput) (stri
 	user := fmt.Sprintf("Translate the word or phrase %q from %s to %s. Respond with only the translation.",
 		in.Text, in.FromLang, in.ToLang)
 	cfg := s.aiConfig(ctx)
-	raw, name, err := s.complete(ctx, cfg, "translate", cfg.Chat, systemPromptTranslate, user)
+	raw, name, _, err := s.complete(ctx, cfg, "translate", cfg.Chat, systemPromptTranslate, user, maxTokensTranslate)
 	if err != nil {
 		return "", name, err
 	}
@@ -180,7 +206,7 @@ func (s *Service) Draft(ctx context.Context, in domain.DraftInput) (*domain.Draf
 		in.TargetLang, in.Level, in.Topic, in.NativeLang, in.TargetLang)
 
 	cfg := s.aiConfig(ctx)
-	raw, name, err := s.complete(ctx, cfg, "draft", cfg.Writing, systemPrompt, user)
+	raw, name, _, err := s.complete(ctx, cfg, "draft", cfg.Writing, systemPrompt, user, maxTokensDraft)
 	if err != nil {
 		return nil, name, err
 	}
@@ -211,7 +237,7 @@ func (s *Service) DraftVocab(ctx context.Context, in domain.VocabInput) ([]domai
 		n, in.Level, in.TargetLang, in.Topic, in.TargetLang, in.NativeLang, in.TargetLang)
 
 	cfg := s.aiConfig(ctx)
-	raw, name, err := s.complete(ctx, cfg, "vocab", cfg.Writing, systemPromptVocab, user)
+	raw, name, _, err := s.complete(ctx, cfg, "vocab", cfg.Writing, systemPromptVocab, user, maxTokensVocab)
 	if err != nil {
 		return nil, name, err
 	}
@@ -284,14 +310,16 @@ func systemPromptWriting(explanationLang string) string {
 }
 
 // WritingFeedback corrects a learner's text and estimates its CEFR level.
-// Returns the feedback and the name of the provider that answered.
-func (s *Service) WritingFeedback(ctx context.Context, in domain.WritingInput) (*domain.WritingFeedback, string, error) {
+// Returns the feedback, the name of the provider that answered, and its
+// reported token usage. Usage is returned even when parsing the feedback
+// fails: the provider billed those tokens either way.
+func (s *Service) WritingFeedback(ctx context.Context, in domain.WritingInput) (*domain.WritingFeedback, string, domain.TokenUsage, error) {
 	if strings.TrimSpace(in.Text) == "" {
-		return nil, "", apperr.ErrBadRequest
+		return nil, "", domain.TokenUsage{}, apperr.ErrBadRequest
 	}
 	cfg := s.aiConfig(ctx)
 	if !cfg.Enabled {
-		return nil, "", ErrDisabled
+		return nil, "", domain.TokenUsage{}, ErrDisabled
 	}
 	if in.TargetLang == "" {
 		in.TargetLang = "en"
@@ -306,15 +334,15 @@ func (s *Service) WritingFeedback(ctx context.Context, in domain.WritingInput) (
 		"The learner studies %q at CEFR %s; their native language is %q. "+
 			"Correct and assess this text:\n%q",
 		in.TargetLang, in.Level, in.NativeLang, in.Text)
-	raw, name, err := s.complete(ctx, cfg, domain.FeatureWriting, cfg.Writing, systemPromptWriting(cfg.ExplanationLang), user)
+	raw, name, usage, err := s.complete(ctx, cfg, domain.FeatureWriting, cfg.Writing, systemPromptWriting(cfg.ExplanationLang), user, maxTokensWriting)
 	if err != nil {
-		return nil, name, err
+		return nil, name, usage, err
 	}
 	fb, err := parseWriting(raw)
 	if err != nil {
-		return nil, name, apperr.New("ai.bad_output", apperr.KindValidation)
+		return nil, name, usage, apperr.New("ai.bad_output", apperr.KindValidation)
 	}
-	return fb, name, nil
+	return fb, name, usage, nil
 }
 
 // The conversation is ONLY in the target language: no translation, no
@@ -330,15 +358,16 @@ const systemPromptChat = `You are a patient, friendly conversation tutor for a l
 	`Schema: {"reply":string}.`
 
 // Chat continues a level-limited, target-language-only conversation as a
-// tutor. Returns the reply and the name of the provider that answered.
-func (s *Service) Chat(ctx context.Context, in domain.ChatInput) (*domain.ChatReply, string, error) {
+// tutor. Returns the reply, the name of the provider that answered, and its
+// reported token usage (also on parse failure — those tokens were billed).
+func (s *Service) Chat(ctx context.Context, in domain.ChatInput) (*domain.ChatReply, string, domain.TokenUsage, error) {
 	sc := cleanScenario(in.Scenario)
 	if len(in.Messages) == 0 && sc == nil {
-		return nil, "", apperr.ErrBadRequest
+		return nil, "", domain.TokenUsage{}, apperr.ErrBadRequest
 	}
 	cfg := s.aiConfig(ctx)
 	if !cfg.Enabled {
-		return nil, "", ErrDisabled
+		return nil, "", domain.TokenUsage{}, ErrDisabled
 	}
 	if len(in.Messages) > cfg.MaxHistoryTurns {
 		in.Messages = in.Messages[len(in.Messages)-cfg.MaxHistoryTurns:]
@@ -382,16 +411,16 @@ func (s *Service) Chat(ctx context.Context, in domain.ChatInput) (*domain.ChatRe
 			user += "Conversation so far:\n" + b.String()
 		}
 	}
-	raw, name, err := s.complete(ctx, cfg, domain.FeatureChat, cfg.Chat, systemPromptChat, user)
+	raw, name, usage, err := s.complete(ctx, cfg, domain.FeatureChat, cfg.Chat, systemPromptChat, user, maxTokensChat)
 	if err != nil {
-		return nil, name, err
+		return nil, name, usage, err
 	}
 	rep, err := parseChat(raw)
 	if err != nil {
-		return nil, name, apperr.New("ai.bad_output", apperr.KindValidation)
+		return nil, name, usage, apperr.New("ai.bad_output", apperr.KindValidation)
 	}
 	rep.Translation = "" // target-language only: never surface a translation
-	return rep, name, nil
+	return rep, name, usage, nil
 }
 
 // cleanScenario trims a roleplay scenario and caps its fields (they come from

@@ -24,7 +24,8 @@ func (h *Handler) IngestTimingExceptions(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *Handler) ListTimingExceptions(w http.ResponseWriter, r *http.Request) {
-	records, err := h.svc.TimingExceptionQueue(r.Context())
+	limit, offset := web.PageParams(r)
+	records, err := h.svc.TimingExceptionQueue(r.Context(), limit, offset)
 	if err != nil {
 		web.Error(w, r, err)
 		return

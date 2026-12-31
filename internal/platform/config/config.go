@@ -14,9 +14,17 @@ import (
 )
 
 type Config struct {
-	Env                string
-	HTTPPort           string
-	DatabaseURL        string
+	Env         string
+	HTTPPort    string
+	DatabaseURL string
+	// Database pool sizing (API process only; the migrate command and
+	// pg_dump backups use their own connections and are unaffected,
+	// including by DBStatementTimeout).
+	DBMaxConns         int
+	DBMinConns         int
+	DBMaxConnLifetime  time.Duration
+	DBMaxConnIdleTime  time.Duration
+	DBStatementTimeout time.Duration // 0 disables the timeout
 	RedisURL           string
 	JWTSecret          string
 	AIProvider         string
@@ -93,6 +101,11 @@ func Load() Config {
 		Env:                    env("APP_ENV", ""),
 		HTTPPort:               env("HTTP_PORT", "8080"),
 		DatabaseURL:            env("DATABASE_URL", "postgres://postgres@localhost:5432/leksuu?sslmode=disable"),
+		DBMaxConns:             envInt("DB_MAX_CONNS", 25),
+		DBMinConns:             envInt("DB_MIN_CONNS", 2),
+		DBMaxConnLifetime:      time.Duration(envInt("DB_MAX_CONN_LIFETIME_MIN", 30)) * time.Minute,
+		DBMaxConnIdleTime:      time.Duration(envInt("DB_MAX_CONN_IDLE_MIN", 5)) * time.Minute,
+		DBStatementTimeout:     time.Duration(envInt("DB_STATEMENT_TIMEOUT_MS", 10000)) * time.Millisecond,
 		RedisURL:               env("REDIS_URL", "redis://localhost:6379/0"),
 		JWTSecret:              env("JWT_SECRET", "dev-only-change-me"),
 		AIProvider:             env("AI_PROVIDER", "stub"),
@@ -283,4 +296,57 @@ func atoiDefault(s string) int {
 		return 0
 	}
 	return n
+}
+
+// envInt reads an integer env var, falling back to def when unset or
+// unparsable. An explicit "0" is honoured (DB_STATEMENT_TIMEOUT_MS=0 is
+// the documented way to disable the statement timeout), while a typo can
+// never silently turn a safety limit off.
+func envInt(key string, def int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+// DBPool returns the pool settings clamped to sane bounds, whatever the
+// environment (or a hand-built Config) contained: 25 max / 2 min
+// connections for one API container, 30m lifetime, 5m idle, and a 10s
+// statement timeout. The timeout bounds runaway queries on the request
+// path; it is per-statement, not per-transaction. If a legitimate bulk
+// import ever needs longer statements, raise DB_STATEMENT_TIMEOUT_MS
+// (or set it to 0 to disable) rather than removing the guard for all.
+func (c Config) DBPool() (maxConns, minConns int, lifetime, idleTime, statementTimeout time.Duration) {
+	maxConns = c.DBMaxConns
+	if maxConns <= 0 {
+		maxConns = 25
+	}
+	if maxConns > 100 {
+		maxConns = 100
+	}
+	minConns = c.DBMinConns
+	if minConns < 0 {
+		minConns = 0
+	}
+	if minConns > maxConns {
+		minConns = maxConns
+	}
+	lifetime = c.DBMaxConnLifetime
+	if lifetime <= 0 {
+		lifetime = 30 * time.Minute
+	}
+	idleTime = c.DBMaxConnIdleTime
+	if idleTime <= 0 {
+		idleTime = 5 * time.Minute
+	}
+	statementTimeout = c.DBStatementTimeout
+	if statementTimeout < 0 {
+		statementTimeout = 10 * time.Second
+	}
+	return maxConns, minConns, lifetime, idleTime, statementTimeout
 }

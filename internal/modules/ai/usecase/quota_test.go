@@ -70,8 +70,9 @@ func TestQuotaUSDCeiling(t *testing.T) {
 	svc := NewService(fakeProvider{out: `{"reply":"hi"}`})
 	svc.SetSettingsProvider(staticSettings{cfg})
 	svc.SetUsageRepository(airepo.NewMemoryUsageRepo())
-	// 8 chat turns * 1350 micro = 10800 >= 10000 ceiling.
-	for i := 0; i < 8; i++ {
+	// Enough chat turns at the recalibrated unit estimate to pass the
+	// 10000 micro-USD ceiling.
+	for i := 0; int64(i)*domain.CostChatTurnMicroUSD < 10000; i++ {
 		svc.RecordUsage(ctx, "u1", domain.FeatureChat, "stub", 1)
 	}
 	if err := svc.CheckQuota(ctx, "u1", "free", domain.FeatureWriting); !errors.Is(err, ErrQuotaExceeded) {
@@ -84,7 +85,7 @@ func TestChatDisabledBySettings(t *testing.T) {
 	cfg.Enabled = false
 	svc := NewService(fakeProvider{out: `{"reply":"hi"}`})
 	svc.SetSettingsProvider(staticSettings{cfg})
-	_, _, err := svc.Chat(context.Background(), domain.ChatInput{
+	_, _, _, err := svc.Chat(context.Background(), domain.ChatInput{
 		Messages: []domain.ChatMessage{{Role: "user", Content: "hi"}},
 	})
 	if !errors.Is(err, ErrDisabled) {
@@ -95,8 +96,8 @@ func TestChatDisabledBySettings(t *testing.T) {
 type failingProvider struct{ name string }
 
 func (p failingProvider) Name() string { return p.name }
-func (p failingProvider) Complete(context.Context, string, string) (string, error) {
-	return "", errors.New("provider down")
+func (p failingProvider) Complete(context.Context, string, string, int) (string, domain.TokenUsage, error) {
+	return "", domain.TokenUsage{}, errors.New("provider down")
 }
 
 func TestChatFallsBackToFallbackProvider(t *testing.T) {
@@ -111,7 +112,7 @@ func TestChatFallsBackToFallbackProvider(t *testing.T) {
 		}
 		return fakeProvider{out: `{"reply":"from backup"}`}
 	})
-	rep, provider, err := svc.Chat(context.Background(), domain.ChatInput{
+	rep, provider, _, err := svc.Chat(context.Background(), domain.ChatInput{
 		Messages: []domain.ChatMessage{{Role: "user", Content: "hi"}},
 	})
 	if err != nil {
@@ -126,15 +127,15 @@ func TestChatFallsBackToFallbackProvider(t *testing.T) {
 type systemRecordingProvider struct{ system *string }
 
 func (systemRecordingProvider) Name() string { return "rec" }
-func (p systemRecordingProvider) Complete(_ context.Context, system, _ string) (string, error) {
+func (p systemRecordingProvider) Complete(_ context.Context, system, _ string, _ int) (string, domain.TokenUsage, error) {
 	*p.system = system
-	return `{"reply":"Hallo!"}`, nil
+	return `{"reply":"Hallo!"}`, domain.TokenUsage{}, nil
 }
 
 func TestChatPromptTargetLanguageOnly(t *testing.T) {
 	var system string
 	svc := NewService(systemRecordingProvider{system: &system})
-	if _, _, err := svc.Chat(context.Background(), domain.ChatInput{
+	if _, _, _, err := svc.Chat(context.Background(), domain.ChatInput{
 		Messages:   []domain.ChatMessage{{Role: "user", Content: "Hallo"}},
 		TargetLang: "de", NativeLang: "fa",
 	}); err != nil {
@@ -154,6 +155,7 @@ func TestVoiceConfigRemainingMinutes(t *testing.T) {
 	ctx := context.Background()
 	cfg := settingsdomain.DefaultAISettings()
 	cfg.Voice.Enabled = true
+	cfg.Voice.APIKey = "voice-key"
 	svc := NewService(fakeProvider{out: `{}`})
 	svc.SetSettingsProvider(staticSettings{cfg})
 	svc.SetUsageRepository(airepo.NewMemoryUsageRepo())

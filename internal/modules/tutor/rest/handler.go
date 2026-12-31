@@ -62,7 +62,8 @@ func (h *Handler) Mount(mux *http.ServeMux, prefix string, guard Guard) {
 }
 
 func (h *Handler) ListTutors(w http.ResponseWriter, r *http.Request) {
-	tutors, err := h.svc.ListTutors(r.Context(), r.URL.Query().Get("lang"))
+	limit, offset := web.PageParams(r)
+	tutors, err := h.svc.ListTutors(r.Context(), r.URL.Query().Get("lang"), limit, offset)
 	if err != nil {
 		web.Error(w, r, err)
 		return
@@ -345,9 +346,10 @@ func (h *Handler) RejectTutor(w http.ResponseWriter, r *http.Request) {
 	web.JSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// AdminListTutors lists all tutors with link status (admin).
+// AdminListTutors lists one page of tutors with link status (admin).
 func (h *Handler) AdminListTutors(w http.ResponseWriter, r *http.Request) {
-	ts, err := h.svc.AdminList(r.Context())
+	limit, offset := web.PageParams(r)
+	ts, err := h.svc.AdminList(r.Context(), limit, offset)
 	if err != nil {
 		web.Error(w, r, err)
 		return

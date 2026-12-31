@@ -12,6 +12,7 @@ import (
 
 	"github.com/leksuu/platform/internal/modules/course/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 // XP awards for learning actions.
@@ -247,25 +248,21 @@ type ProgressSummary struct {
 	CompletedIDs     []string
 }
 
-// ListCourses returns published courses, optionally filtered by language/level.
-func (s *Service) ListCourses(ctx context.Context, language, cefr string) ([]domain.Course, error) {
-	courses, err := s.courses.ListCourses(ctx, language, cefr)
-	if err != nil {
-		return nil, err
-	}
-	// Learners only see courses of enabled languages; a disabled language's
-	// courses stay in the catalog for admins (and for preparing content).
+// ListCourses returns one page of published courses, optionally filtered by
+// language/level. Learners only see courses of enabled languages; a
+// disabled language's courses stay in the catalog for admins (and for
+// preparing content). The enabled set is pushed into the repository query
+// so pagination applies after that filter, not before it.
+func (s *Service) ListCourses(ctx context.Context, language, cefr string, limit, offset int) ([]domain.Course, error) {
 	enabled, err := s.enabledLanguages(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := courses[:0]
-	for _, c := range courses {
-		if enabled[c.Language] {
-			out = append(out, c)
-		}
+	codes := make([]string, 0, len(enabled))
+	for code := range enabled {
+		codes = append(codes, code)
 	}
-	return out, nil
+	return s.courses.ListCourses(ctx, language, cefr, codes, limit, offset)
 }
 
 // Languages returns the target languages learners can choose (enabled only),
@@ -320,7 +317,7 @@ func (s *Service) PracticeExercises(ctx context.Context, userID, courseID string
 		n = 5
 	}
 	if courseID == "" {
-		courses, err := s.courses.ListCourses(ctx, "", "")
+		courses, err := s.courses.ListCourses(ctx, "", "", nil, paging.DefaultLimit, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -342,28 +339,50 @@ func (s *Service) PracticeExercises(ctx context.Context, userID, courseID string
 	if len(lessons) > 0 {
 		accessible[lessons[0].ID] = true // first lesson is always free
 	}
-	var pool []domain.Exercise
+	// One SQL-side sample (ORDER BY random() LIMIT n) over the accessible
+	// lessons, instead of an Items query per lesson plus an Exercises query
+	// per item and transferring the whole pool to shuffle in memory. The
+	// draw is the same uniform sample without replacement as before.
+	accessibleIDs := make([]string, 0, len(lessons))
 	for _, l := range lessons {
-		if !accessible[l.ID] {
-			continue
-		}
-		items, err := s.courses.Items(ctx, l.ID)
-		if err != nil {
-			continue
-		}
-		for _, it := range items {
-			es, err := s.courses.Exercises(ctx, it.ID)
-			if err != nil {
-				continue
-			}
-			pool = append(pool, es...)
+		if accessible[l.ID] {
+			accessibleIDs = append(accessibleIDs, l.ID)
 		}
 	}
-	rand.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
-	if len(pool) > n {
-		pool = pool[:n]
+	if len(accessibleIDs) == 0 {
+		return nil, nil
+	}
+	pool, err := s.courses.SampleExercisesForLessons(ctx, accessibleIDs, n)
+	if err != nil {
+		// As before, a content-read failure serves an empty practice set
+		// rather than failing the request; it is logged, not silent.
+		slog.Warn("course: practice sample failed", "course", courseID, "err", err)
+		return nil, nil
 	}
 	return pool, nil
+}
+
+// exercisesByItem batch-loads the exercises of every exercise-kind item in
+// one query, grouped by item ID. Items of other kinds have no exercises.
+func (s *Service) exercisesByItem(ctx context.Context, items []domain.LessonItem) (map[string][]domain.Exercise, error) {
+	var ids []string
+	for _, it := range items {
+		if it.Kind == domain.KindExercise {
+			ids = append(ids, it.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	exs, err := s.courses.ExercisesForItems(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	byItem := make(map[string][]domain.Exercise, len(ids))
+	for _, e := range exs {
+		byItem[e.LessonItemID] = append(byItem[e.LessonItemID], e)
+	}
+	return byItem, nil
 }
 
 // GetCourse returns a course with its units (chapters) and their lessons, both
@@ -451,14 +470,12 @@ func (s *Service) GetLesson(ctx context.Context, v Viewer, id string) (*LessonWi
 	}
 	out := &LessonWithItems{Lesson: *l, Items: make([]ItemWithExercises, 0, len(items)), Language: language}
 	items = s.localizeItems(ctx, items)
+	byItem, err := s.exercisesByItem(ctx, items)
+	if err != nil {
+		return nil, err
+	}
 	for _, it := range items {
-		var exs []domain.Exercise
-		if it.Kind == domain.KindExercise {
-			if exs, err = s.courses.Exercises(ctx, it.ID); err != nil {
-				return nil, err
-			}
-		}
-		out.Items = append(out.Items, ItemWithExercises{Item: it, Exercises: exs})
+		out.Items = append(out.Items, ItemWithExercises{Item: it, Exercises: byItem[it.ID]})
 	}
 	return out, nil
 }
@@ -544,16 +561,13 @@ func (s *Service) CompleteLesson(ctx context.Context, v Viewer, lessonID string)
 	if v.preview() {
 		return &CompletionResult{Passed: true, Preview: true}, nil
 	}
+	byItem, err := s.exercisesByItem(ctx, items)
+	if err != nil {
+		return nil, err
+	}
 	var required []string
 	for _, it := range items {
-		if it.Kind != domain.KindExercise {
-			continue
-		}
-		exs, err := s.courses.Exercises(ctx, it.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range exs {
+		for _, e := range byItem[it.ID] {
 			if e.Type != TypeSpeak {
 				required = append(required, e.ID)
 			}
@@ -794,9 +808,9 @@ func (s *Service) SetAccess(ctx context.Context, entityType, entityID, requireme
 	return s.courses.SetAccessRule(ctx, domain.AccessRule{EntityType: entityType, EntityID: entityID, Requirement: requirement})
 }
 
-// AccessRules returns all explicit rules, for the admin console.
-func (s *Service) AccessRules(ctx context.Context) ([]domain.AccessRule, error) {
-	return s.courses.ListAccessRules(ctx)
+// AccessRules returns one page of explicit rules, for the admin console.
+func (s *Service) AccessRules(ctx context.Context, limit, offset int) ([]domain.AccessRule, error) {
+	return s.courses.ListAccessRules(ctx, limit, offset)
 }
 
 // ruleFor returns the explicit requirement for an entity, or "" if none.
@@ -890,7 +904,7 @@ func (s *Service) QuickPractice(ctx context.Context, userID string, n int) ([]do
 		"sentence_builder": true, "match": true, "match_image": true,
 		"fill_gaps": true,
 	}
-	courses, err := s.courses.ListCourses(ctx, "", "")
+	courses, err := s.courses.ListCourses(ctx, "", "", nil, paging.DefaultLimit, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -935,15 +949,12 @@ func (s *Service) QuickPractice(ctx context.Context, userID string, n int) ([]do
 		if ierr != nil {
 			continue
 		}
+		byItem, eerr := s.exercisesByItem(ctx, items)
+		if eerr != nil {
+			continue
+		}
 		for _, it := range items {
-			if it.Kind != domain.KindExercise {
-				continue
-			}
-			exs, eerr := s.courses.Exercises(ctx, it.ID)
-			if eerr != nil {
-				continue
-			}
-			for _, e := range exs {
+			for _, e := range byItem[it.ID] {
 				if gradeable[e.Type] {
 					pool = append(pool, e)
 				}

@@ -6,19 +6,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
 	coursedomain "github.com/leksuu/platform/internal/modules/course/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 type TimingExceptionQueueRecord = coursedomain.TimingExceptionQueueRecord
 
 type TimingExceptionStore interface {
 	IngestTimingExceptions(context.Context, []TimingExceptionQueueRecord) (int, error)
-	ListTimingExceptions(context.Context) ([]TimingExceptionQueueRecord, error)
+	ListTimingExceptions(ctx context.Context, limit, offset int) ([]TimingExceptionQueueRecord, error)
 }
 
 type memoryTimingExceptionStore struct {
@@ -53,14 +55,21 @@ func (m *memoryTimingExceptionStore) IngestTimingExceptions(_ context.Context, r
 	return added, nil
 }
 
-func (m *memoryTimingExceptionStore) ListTimingExceptions(_ context.Context) ([]TimingExceptionQueueRecord, error) {
+func (m *memoryTimingExceptionStore) ListTimingExceptions(_ context.Context, limit, offset int) ([]TimingExceptionQueueRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]TimingExceptionQueueRecord, 0, len(m.records))
 	for _, record := range m.records {
 		out = append(out, record)
 	}
-	return out, nil
+	// Mirror the Postgres ORDER BY so pages are stable.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SourceID != out[j].SourceID {
+			return out[i].SourceID < out[j].SourceID
+		}
+		return out[i].Paragraph < out[j].Paragraph
+	})
+	return paging.Slice(out, limit, offset), nil
 }
 
 func (s *Service) SetTimingExceptionStore(store TimingExceptionStore) { s.timingExceptions = store }
@@ -165,11 +174,14 @@ func (s *Service) IngestTimingExceptionReport(ctx context.Context, body json.Raw
 	return added, len(records), err
 }
 
-func (s *Service) TimingExceptionQueue(ctx context.Context) ([]json.RawMessage, error) {
+// TimingExceptionQueue returns one page of queued exception records
+// (?limit=&offset= at the handler; the default page covers a whole
+// 500-record ingest report).
+func (s *Service) TimingExceptionQueue(ctx context.Context, limit, offset int) ([]json.RawMessage, error) {
 	if s.timingExceptions == nil {
 		return nil, apperr.ErrInternal
 	}
-	records, err := s.timingExceptions.ListTimingExceptions(ctx)
+	records, err := s.timingExceptions.ListTimingExceptions(ctx, limit, offset)
 	if err != nil {
 		return nil, err
 	}

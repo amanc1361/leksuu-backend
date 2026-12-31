@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/leksuu/platform/internal/modules/classroom/domain"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 type PostgresClassRepo struct{ pool *pgxpool.Pool }
@@ -61,10 +62,12 @@ func (r *PostgresClassRepo) query(ctx context.Context, sql string, args ...any) 
 	return out, rows.Err()
 }
 
-func (r *PostgresClassRepo) ListUpcoming(ctx context.Context, now time.Time) ([]domain.ClassSession, error) {
+func (r *PostgresClassRepo) ListUpcoming(ctx context.Context, now time.Time, limit, offset int) ([]domain.ClassSession, error) {
+	limit, offset = paging.Normalize(limit, offset)
 	return r.query(ctx,
 		`SELECT `+classCols+` FROM class_sessions
-		   WHERE start_utc + (duration_min || ' minutes')::interval > $1 ORDER BY start_utc`, now)
+		   WHERE start_utc + (duration_min || ' minutes')::interval > $1
+		   ORDER BY start_utc LIMIT $2 OFFSET $3`, now, limit, offset)
 }
 
 func (r *PostgresClassRepo) ByTutor(ctx context.Context, tutorID string) ([]domain.ClassSession, error) {

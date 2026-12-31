@@ -34,7 +34,7 @@ type Enrollment struct {
 type Repository interface {
 	CreateClass(ctx context.Context, c *ClassSession) error
 	GetClass(ctx context.Context, id string) (*ClassSession, error)
-	ListUpcoming(ctx context.Context, now time.Time) ([]ClassSession, error)
+	ListUpcoming(ctx context.Context, now time.Time, limit, offset int) ([]ClassSession, error)
 	ByTutor(ctx context.Context, tutorID string) ([]ClassSession, error)
 	AllClasses(ctx context.Context) ([]ClassSession, error)
 	ClassesForStudent(ctx context.Context, studentID string) ([]ClassSession, error)

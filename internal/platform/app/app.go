@@ -179,6 +179,7 @@ func New(cfg config.Config) (*App, error) {
 		Guard:           authModule.LearnerGuard(),
 		Settings:        settingsModule.Service(),
 		Usage:           repos.aiUsage,
+		Tokens:          authModule.Authenticator(),
 	})
 
 	billingModule := billing.New(billing.Deps{
@@ -511,12 +512,15 @@ func New(cfg config.Config) (*App, error) {
 	return &App{
 		courseDeletionCleanup: adminModule.StartCourseDeletionCleanup,
 		cfg:                   cfg,
-		server:                httpserver.New(":"+cfg.HTTPPort, web.SecurityHeaders(cfg.IsProduction(), web.CORS(cfg.CORSOrigins, mux))),
-		cleanup:               cleanup,
-		log:                   log,
-		scheduler:             remindScheduler,
-		recordings:            recordingModule.Service(),
-		gamification:          gamificationModule.Service(),
+		// SlowRequests is outermost so its duration covers the whole chain;
+		// it logs only requests over the threshold (no query/headers/body).
+		server: httpserver.New(":"+cfg.HTTPPort, web.SlowRequests(log, web.SlowRequestThreshold,
+			web.SecurityHeaders(cfg.IsProduction(), web.CORS(cfg.CORSOrigins, mux)))),
+		cleanup:      cleanup,
+		log:          log,
+		scheduler:    remindScheduler,
+		recordings:   recordingModule.Service(),
+		gamification: gamificationModule.Service(),
 	}, nil
 }
 

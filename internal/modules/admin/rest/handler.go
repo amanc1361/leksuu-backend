@@ -622,9 +622,10 @@ func (h *Handler) SetAccess(w http.ResponseWriter, r *http.Request) {
 	web.JSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// AccessRules lists all explicit access rules.
+// AccessRules lists one page of explicit access rules (?limit=&offset=).
 func (h *Handler) AccessRules(w http.ResponseWriter, r *http.Request) {
-	rules, err := h.svc.AccessRules(r.Context())
+	limit, offset := web.PageParams(r)
+	rules, err := h.svc.AccessRules(r.Context(), limit, offset)
 	if err != nil {
 		web.Error(w, r, err)
 		return

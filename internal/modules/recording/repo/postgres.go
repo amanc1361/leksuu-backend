@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/leksuu/platform/internal/modules/recording/domain"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 // PostgresRepo stores recording metadata.
@@ -82,6 +83,32 @@ func (r *PostgresRepo) ListAll(ctx context.Context) ([]domain.Recording, error) 
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+func (r *PostgresRepo) ListPage(ctx context.Context, limit, offset int) ([]domain.Recording, int, int64, error) {
+	limit, offset = paging.Normalize(limit, offset)
+	var total int
+	var totalBytes int64
+	if err := r.pool.QueryRow(ctx,
+		`SELECT count(*), COALESCE(sum(size_bytes), 0) FROM recordings`).Scan(&total, &totalBytes); err != nil {
+		return nil, 0, 0, err
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT id, class_id, host_id, status, size_bytes, url, storage_key, created_at, ready_at
+		 FROM recordings ORDER BY created_at DESC LIMIT $1 OFFSET $2`, limit, offset)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer rows.Close()
+	out := []domain.Recording{}
+	for rows.Next() {
+		var rec domain.Recording
+		if err := rows.Scan(&rec.ID, &rec.ClassID, &rec.HostID, &rec.Status, &rec.SizeBytes, &rec.URL, &rec.Key, &rec.CreatedAt, &rec.ReadyAt); err != nil {
+			return nil, 0, 0, err
+		}
+		out = append(out, rec)
+	}
+	return out, total, totalBytes, rows.Err()
 }
 
 func (r *PostgresRepo) Delete(ctx context.Context, id string) error {

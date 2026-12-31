@@ -102,7 +102,10 @@ type Repository interface {
 	CreateTutor(ctx context.Context, t *Tutor) error
 	UpdateTutor(ctx context.Context, t *Tutor) error
 	DeleteTutor(ctx context.Context, tutorID string) error
-	ListTutors(ctx context.Context, lang string) ([]Tutor, error)
+	// ListTutors returns one page of tutors; lang filters by taught
+	// language and status by approval status ("" = no filter on either).
+	// Filtering happens before pagination so pages are never short.
+	ListTutors(ctx context.Context, lang, status string, limit, offset int) ([]Tutor, error)
 	Tutor(ctx context.Context, id string) (*Tutor, error)
 	Availability(ctx context.Context, tutorID string, after time.Time) ([]Slot, error)
 	Slot(ctx context.Context, id string) (*Slot, error)

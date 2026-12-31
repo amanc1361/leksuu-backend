@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 
+	aidomain "github.com/leksuu/platform/internal/modules/ai/domain"
 	"github.com/leksuu/platform/internal/modules/pronunciation/domain"
 	settingsdomain "github.com/leksuu/platform/internal/modules/settings/domain"
 	"github.com/leksuu/platform/internal/shared/apperr"
@@ -21,10 +22,13 @@ type SettingsProvider interface {
 // (stub / azure / http / gemini / openai).
 type ScorerFactory func(cfg settingsdomain.AISettings) Scorer
 
-// Scorer assesses pronunciation. Name identifies the backend.
+// Scorer assesses pronunciation. Name identifies the backend. The returned
+// TokenUsage is the provider-reported consumption for the usage ledger
+// (zero/Reported=false for stub/azure/http scorers and whenever the LLM
+// endpoint returns no usage block).
 type Scorer interface {
 	Name() string
-	Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, error)
+	Score(ctx context.Context, in domain.ScoreInput) (*domain.Assessment, aidomain.TokenUsage, error)
 }
 
 // Rewarder grants XP (the gamification service satisfies it structurally).
@@ -97,53 +101,58 @@ func (s *Service) Available(ctx context.Context) bool {
 // Score assesses a recording and (when an item is given) persists the result,
 // keeping the best score per line and awarding XP the first time a line is
 // pronounced well. Persistence is best-effort: a storage error never blocks
-// returning the assessment to the learner.
-func (s *Service) Score(ctx context.Context, userID, itemID string, line int, in domain.ScoreInput) (*domain.Assessment, *domain.LineScore, error) {
+// returning the assessment to the learner. Token usage is returned even on
+// provider-output errors (those tokens were billed); oversized audio is
+// rejected before the scorer runs.
+func (s *Service) Score(ctx context.Context, userID, itemID string, line int, in domain.ScoreInput) (*domain.Assessment, *domain.LineScore, aidomain.TokenUsage, error) {
 	if strings.TrimSpace(in.Expected) == "" || len(in.Audio) == 0 {
-		return nil, nil, apperr.ErrBadRequest
+		return nil, nil, aidomain.TokenUsage{}, apperr.ErrBadRequest
+	}
+	if err := CheckAudioCap(in.Audio); err != nil {
+		return nil, nil, aidomain.TokenUsage{}, err
 	}
 	// A text-derived demo value is never a measurement of the user's voice.
 	// Preserve existing history, but do not add fake scores or grant rewards.
 	scorer := s.resolveScorer(ctx)
 	if !scorerAvailable(scorer) {
-		return nil, nil, ErrScoringUnavailable
+		return nil, nil, aidomain.TokenUsage{}, ErrScoringUnavailable
 	}
 	if in.Lang == "" {
 		in.Lang = "en"
 	}
-	a, err := scorer.Score(ctx, in)
+	a, usage, err := scorer.Score(ctx, in)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, usage, err
 	}
 	if a == nil || a.Overall < 0 || a.Overall > 100 || len(a.Words) > 1000 || len(a.Feedback) > 24 {
-		return nil, nil, apperr.New("pronunciation.bad_output", apperr.KindValidation)
+		return nil, nil, usage, apperr.New("pronunciation.bad_output", apperr.KindValidation)
 	}
 	for _, word := range a.Words {
 		if word.Score < 0 || word.Score > 100 {
-			return nil, nil, apperr.New("pronunciation.bad_output", apperr.KindValidation)
+			return nil, nil, usage, apperr.New("pronunciation.bad_output", apperr.KindValidation)
 		}
 	}
 	for _, value := range []*int{a.Accuracy, a.Fluency, a.Prosody, a.Rhythm, a.Pauses} {
 		if value != nil && (*value < 0 || *value > 100) {
-			return nil, nil, apperr.New("pronunciation.bad_output", apperr.KindValidation)
+			return nil, nil, usage, apperr.New("pronunciation.bad_output", apperr.KindValidation)
 		}
 	}
 	for _, feedback := range a.Feedback {
 		if len(feedback.Message) > 2000 || len(feedback.Word) > 200 || len(feedback.Dimension) > 80 {
-			return nil, nil, apperr.New("pronunciation.bad_output", apperr.KindValidation)
+			return nil, nil, usage, apperr.New("pronunciation.bad_output", apperr.KindValidation)
 		}
 	}
 	if s.repo == nil || itemID == "" {
-		return a, nil, nil
+		return a, nil, usage, nil
 	}
 	ls, prevBest, err := s.repo.Upsert(ctx, userID, itemID, line, a.Overall)
 	if err != nil {
-		return a, nil, nil
+		return a, nil, usage, nil
 	}
 	if s.rewarder != nil && prevBest < GoodScore && a.Overall >= GoodScore {
 		_ = s.rewarder.Award(ctx, userID, goodReward, "pronunciation")
 	}
-	return a, &ls, nil
+	return a, &ls, usage, nil
 }
 
 // Scores returns the user's persisted line scores for an item.

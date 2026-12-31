@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	coursedomain "github.com/leksuu/platform/internal/modules/course/domain"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 func (r *PostgresCourseRepo) IngestTimingExceptions(ctx context.Context, records []coursedomain.TimingExceptionQueueRecord) (int, error) {
@@ -48,9 +49,10 @@ func (r *PostgresCourseRepo) IngestTimingExceptions(ctx context.Context, records
 	return added, nil
 }
 
-func (r *PostgresCourseRepo) ListTimingExceptions(ctx context.Context) ([]coursedomain.TimingExceptionQueueRecord, error) {
+func (r *PostgresCourseRepo) ListTimingExceptions(ctx context.Context, limit, offset int) ([]coursedomain.TimingExceptionQueueRecord, error) {
+	limit, offset = paging.Normalize(limit, offset)
 	rows, err := r.pool.Query(ctx, `SELECT source_id,paragraph,audio_sha256,transcript_sha256,record_sha256,record::text
-        FROM admin_timing_exceptions ORDER BY source_id,paragraph`)
+        FROM admin_timing_exceptions ORDER BY source_id,paragraph LIMIT $1 OFFSET $2`, limit, offset)
 	if err != nil {
 		return nil, err
 	}

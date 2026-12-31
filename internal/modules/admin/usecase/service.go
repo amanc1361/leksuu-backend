@@ -54,7 +54,7 @@ type Repository interface {
 	SearchCourses(ctx context.Context, q string, limit, offset int) ([]coursedomain.Course, int, error)
 	SetAccessRule(ctx context.Context, rule coursedomain.AccessRule) error
 	DeleteAccessRule(ctx context.Context, entityType, entityID string) error
-	ListAccessRules(ctx context.Context) ([]coursedomain.AccessRule, error)
+	ListAccessRules(ctx context.Context, limit, offset int) ([]coursedomain.AccessRule, error)
 	SaveImportSource(ctx context.Context, src *coursedomain.ImportSource) error
 	ListImportSources(ctx context.Context, limit, offset int) ([]coursedomain.ImportSource, int, error)
 }
@@ -527,9 +527,9 @@ func (s *Service) SetAccess(ctx context.Context, entityType, entityID, requireme
 	return s.repo.SetAccessRule(ctx, coursedomain.AccessRule{EntityType: entityType, EntityID: entityID, Requirement: requirement})
 }
 
-// AccessRules lists all explicit access rules for the admin console.
-func (s *Service) AccessRules(ctx context.Context) ([]coursedomain.AccessRule, error) {
-	return s.repo.ListAccessRules(ctx)
+// AccessRules lists one page of explicit access rules for the admin console.
+func (s *Service) AccessRules(ctx context.Context, limit, offset int) ([]coursedomain.AccessRule, error) {
+	return s.repo.ListAccessRules(ctx, limit, offset)
 }
 
 // MediaBucketTitle marks the hidden system course that hosts standalone media

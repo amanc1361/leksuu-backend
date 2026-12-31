@@ -9,13 +9,30 @@ type CourseRepository interface {
 	Languages(ctx context.Context) ([]Language, error)
 	// SaveLanguage inserts or updates a language.
 	SaveLanguage(ctx context.Context, l Language) error
-	ListCourses(ctx context.Context, language, cefr string) ([]Course, error)
+	// ListCourses returns one page of published courses. languages, when
+	// non-nil, restricts to those language codes (the learner catalogue
+	// passes the enabled set; internal callers pass nil for no restriction).
+	// limit/offset are clamped by the repository (shared/paging bounds):
+	// a non-positive limit is the default page, never unbounded.
+	ListCourses(ctx context.Context, language, cefr string, languages []string, limit, offset int) ([]Course, error)
 	Course(ctx context.Context, id string) (*Course, error)
 	Lessons(ctx context.Context, courseID string) ([]Lesson, error)
 	Lesson(ctx context.Context, id string) (*Lesson, error)
 	Items(ctx context.Context, lessonID string) ([]LessonItem, error)
+	// ItemsForLessons is the batch form of Items (one query for many
+	// lessons, ordered by lesson then position) — the N+1-free path for
+	// assembling practice pools and lesson views.
+	ItemsForLessons(ctx context.Context, lessonIDs []string) ([]LessonItem, error)
 	MediaItems(ctx context.Context, kind, language string, limit, offset int) ([]LessonItem, int, error)
 	Exercises(ctx context.Context, itemID string) ([]Exercise, error)
+	// ExercisesForItems is the batch form of Exercises (one query for many
+	// items, ordered by item then id).
+	ExercisesForItems(ctx context.Context, itemIDs []string) ([]Exercise, error)
+	// SampleExercisesForLessons returns up to n exercises drawn uniformly at
+	// random (without replacement) from the given lessons — the SQL-side
+	// equivalent of pooling every exercise, shuffling and keeping n, so a
+	// practice request never transfers the whole pool.
+	SampleExercisesForLessons(ctx context.Context, lessonIDs []string, n int) ([]Exercise, error)
 	Exercise(ctx context.Context, id string) (*Exercise, error)
 	LessonCount(ctx context.Context, courseID string) (int, error)
 	// ExerciseLessonID returns the lesson an exercise belongs to.
@@ -38,7 +55,7 @@ type CourseRepository interface {
 	GetAccessRule(ctx context.Context, entityType, entityID string) (*AccessRule, error)
 	SetAccessRule(ctx context.Context, rule AccessRule) error
 	DeleteAccessRule(ctx context.Context, entityType, entityID string) error
-	ListAccessRules(ctx context.Context) ([]AccessRule, error)
+	ListAccessRules(ctx context.Context, limit, offset int) ([]AccessRule, error)
 	// ContentTranslations returns every stored translation of the given source
 	// hashes (all locales).
 	ContentTranslations(ctx context.Context, hashes []string) ([]ContentTranslation, error)

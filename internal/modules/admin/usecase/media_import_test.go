@@ -113,7 +113,7 @@ func TestImportMediaCreatesLibraryItemInHiddenBucket(t *testing.T) {
 	}
 
 	// The hidden bucket never leaks into the published learner catalogue.
-	pub, _ := repo.ListCourses(ctx, "", "")
+	pub, _ := repo.ListCourses(ctx, "", "", nil, 0, 0)
 	for _, c := range pub {
 		if c.Title == MediaBucketTitle {
 			t.Fatal("hidden bucket leaked into published course list")

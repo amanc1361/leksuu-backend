@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math/rand"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/leksuu/platform/internal/modules/course/domain"
 	"github.com/leksuu/platform/internal/modules/course/usecase"
 	"github.com/leksuu/platform/internal/shared/id"
+	"github.com/leksuu/platform/internal/shared/paging"
 )
 
 type MemoryCourseRepo struct {
@@ -325,17 +327,37 @@ func (r *MemoryCourseRepo) seed() {
 
 // ---- read side (course module) ----
 
-func (r *MemoryCourseRepo) ListCourses(_ context.Context, language, cefr string) ([]domain.Course, error) {
+func (r *MemoryCourseRepo) ListCourses(_ context.Context, language, cefr string, languages []string, limit, offset int) ([]domain.Course, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	var allowed map[string]bool
+	if languages != nil {
+		allowed = make(map[string]bool, len(languages))
+		for _, code := range languages {
+			allowed[code] = true
+		}
+	}
 	out := make([]domain.Course, 0, len(r.courses))
 	for _, c := range r.courses {
 		if !c.Published || (language != "" && c.Language != language) || (cefr != "" && c.CEFR != cefr) {
 			continue
 		}
+		if allowed != nil && !allowed[c.Language] {
+			continue
+		}
 		out = append(out, c)
 	}
-	return out, nil
+	// Mirror the Postgres ORDER BY so pages are stable and comparable.
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Language != out[j].Language {
+			return out[i].Language < out[j].Language
+		}
+		if out[i].CEFR != out[j].CEFR {
+			return out[i].CEFR < out[j].CEFR
+		}
+		return out[i].Title < out[j].Title
+	})
+	return paging.Slice(out, limit, offset), nil
 }
 
 func (r *MemoryCourseRepo) Course(_ context.Context, id string) (*domain.Course, error) {
@@ -394,6 +416,51 @@ func (r *MemoryCourseRepo) Exercises(_ context.Context, itemID string) ([]domain
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return append([]domain.Exercise(nil), r.exs[itemID]...), nil
+}
+
+// ItemsForLessons is the batch form of Items, in the order lessons were given.
+func (r *MemoryCourseRepo) ItemsForLessons(_ context.Context, lessonIDs []string) ([]domain.LessonItem, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []domain.LessonItem
+	for _, lessonID := range lessonIDs {
+		its := append([]domain.LessonItem(nil), r.items[lessonID]...)
+		sort.Slice(its, func(i, j int) bool { return its[i].Position < its[j].Position })
+		out = append(out, its...)
+	}
+	return out, nil
+}
+
+// ExercisesForItems is the batch form of Exercises, in the order items were given.
+func (r *MemoryCourseRepo) ExercisesForItems(_ context.Context, itemIDs []string) ([]domain.Exercise, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []domain.Exercise
+	for _, itemID := range itemIDs {
+		out = append(out, r.exs[itemID]...)
+	}
+	return out, nil
+}
+
+// SampleExercisesForLessons mirrors the Postgres ORDER BY random() LIMIT n:
+// pool every exercise of the lessons, shuffle, keep n.
+func (r *MemoryCourseRepo) SampleExercisesForLessons(_ context.Context, lessonIDs []string, n int) ([]domain.Exercise, error) {
+	if len(lessonIDs) == 0 || n <= 0 {
+		return nil, nil
+	}
+	r.mu.RLock()
+	var pool []domain.Exercise
+	for _, lessonID := range lessonIDs {
+		for _, it := range r.items[lessonID] {
+			pool = append(pool, r.exs[it.ID]...)
+		}
+	}
+	r.mu.RUnlock()
+	rand.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
+	if len(pool) > n {
+		pool = pool[:n]
+	}
+	return pool, nil
 }
 
 func (r *MemoryCourseRepo) Exercise(_ context.Context, id string) (*domain.Exercise, error) {
@@ -1179,14 +1246,20 @@ func (r *MemoryCourseRepo) DeleteAccessRule(_ context.Context, entityType, entit
 	return nil
 }
 
-func (r *MemoryCourseRepo) ListAccessRules(_ context.Context) ([]domain.AccessRule, error) {
+func (r *MemoryCourseRepo) ListAccessRules(_ context.Context, limit, offset int) ([]domain.AccessRule, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := make([]domain.AccessRule, 0, len(r.accessRules))
 	for _, ar := range r.accessRules {
 		out = append(out, ar)
 	}
-	return out, nil
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].EntityType != out[j].EntityType {
+			return out[i].EntityType < out[j].EntityType
+		}
+		return out[i].EntityID < out[j].EntityID
+	})
+	return paging.Slice(out, limit, offset), nil
 }
 
 // Languages returns every target language, ordered by position then code.
